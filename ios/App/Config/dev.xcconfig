@@ -4,5 +4,6 @@ PRODUCT_BUNDLE_IDENTIFIER = co.aviz.senders.dev
 APP_DISPLAY_NAME = Senders Dev
 DEVELOPMENT_TEAM = 6JUBUYK73K
 CODE_SIGN_STYLE = Automatic
-// Push: development APNs for local/debug builds; Release (TestFlight/App Store) builds are re-signed
-// with the production aps-environment by Xcode's automatic signing.
+// Signing: Automatic for local Xcode builds. CI (fastlane beta) switches the App target's Release config to
+// manual signing with the Apple Distribution cert + the read-only App Store profile (docs/native-apps.md
+// "iOS signing in CI"); that profile carries the production aps-environment (push) and Sign in with Apple.
