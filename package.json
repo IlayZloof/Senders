@@ -30,6 +30,7 @@
   "dependencies": {
     "@capacitor/android": "^9.2.0",
     "@capacitor/core": "^9.2.0",
+    "@capacitor/device": "^9.0.2",
     "@capacitor/ios": "^9.2.0",
     "@capacitor/push-notifications": "^9.0.2",
     "@capgo/capacitor-social-login": "^9.0.2",

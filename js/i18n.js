@@ -1,6 +1,6 @@
 export const LANG_KEY = 'senders-lang';
 
-const STRINGS = {
+export const STRINGS = {
   he: {
     'report.title.spot': 'דיווח על ספוט',
     'report.title.video': 'דיווח על סרטון',
@@ -1493,14 +1493,51 @@ const STRINGS = {
   },
 };
 
-export function readLang() {
+/** Cached device language from the native app (@capacitor/device); not a user choice. */
+export const DEVICE_LANG_KEY = 'senders-device-lang';
+export const LANGS = ['he', 'en'];
+
+/** Any language tag -> 'he' | 'en' ('he', 'iw', 'he-IL' -> he; everything else -> en); '' -> null. */
+export function normalizeLang(code) {
+  const raw = String(code || '').trim().toLowerCase().replace('_', '-');
+  if (!raw) return null;
+  return /^(he|iw)(-|$)/.test(raw) ? 'he' : 'en';
+}
+
+/** Priority: the user's saved choice > device language > fallback ('en'). */
+export function resolveLang({ saved, device, fallback = 'en' } = {}) {
+  if (LANGS.includes(saved)) return saved;
+  const list = Array.isArray(device) ? device : [device];
+  const first = list.find((d) => normalizeLang(d));
+  return first ? normalizeLang(first) : fallback;
+}
+
+export function dirFor(lang) {
+  return lang === 'he' ? 'rtl' : 'ltr';
+}
+
+function lsGet(key) {
   try {
-    const stored = localStorage.getItem(LANG_KEY);
-    if (stored === 'en' || stored === 'he') return stored;
+    return localStorage.getItem(key);
   } catch {
-    /* ignore */
+    return null;
   }
-  return 'he';
+}
+
+function navigatorLangs() {
+  if (typeof navigator === 'undefined') return [];
+  return [...(navigator.languages || []), navigator.language].filter(Boolean);
+}
+
+/** The saved choice, if the user picked one in Settings / the nav. */
+export function savedLang() {
+  const v = lsGet(LANG_KEY);
+  return LANGS.includes(v) ? v : null;
+}
+
+export function readLang() {
+  const deviceCached = lsGet(DEVICE_LANG_KEY);
+  return resolveLang({ saved: lsGet(LANG_KEY), device: deviceCached ? [deviceCached] : navigatorLangs() });
 }
 
 export function isEnglish() {
@@ -1515,11 +1552,54 @@ export function applyDocumentLang(lang = readLang()) {
   const root = document.documentElement;
   const next = lang === 'en' ? 'en' : 'he';
   root.setAttribute('lang', next);
-  root.setAttribute('dir', next === 'en' ? 'ltr' : 'rtl');
+  root.setAttribute('dir', dirFor(next));
   root.setAttribute('data-lang', next);
 }
 
-export function setLang(lang) {
+/**
+ * Native app: remember the device language (Device.getLanguageCode(), passed in as `getCode`) and,
+ * when the user never picked a language and it changes the result, apply it (reload once).
+ */
+export async function syncDeviceLang(getCode, { reload = () => window.location.reload() } = {}) {
+  let code = '';
+  try {
+    code = await getCode();
+  } catch {
+    return readLang();
+  }
+  const norm = normalizeLang(code);
+  if (!norm) return readLang();
+  const before = readLang();
+  try {
+    localStorage.setItem(DEVICE_LANG_KEY, norm);
+  } catch {
+    /* ignore */
+  }
+  const after = readLang();
+  if (!savedLang() && after !== before) {
+    applyDocumentLang(after);
+    reload();
+  }
+  return after;
+}
+
+const LEGAL_PAGES = ['privacy', 'terms', 'support', 'delete-account'];
+
+/** Legal pages exist as /<page>.html (Hebrew) and /en/<page>.html: the one matching the language. */
+export function legalHref(page, lang = readLang()) {
+  const name = String(page || '').replace(/^\/?(en\/)?/, '').replace(/\.html$/, '');
+  return lang === 'en' ? `/en/${name}.html` : `/${name}.html`;
+}
+
+function rewriteLegalLinks(root) {
+  root.querySelectorAll?.('a[href]').forEach((a) => {
+    if (a.hasAttribute('data-legal-fixed')) return;
+    const m = /^\/?(?:en\/)?([a-z-]+)\.html(#.*)?$/.exec(a.getAttribute('href') || '');
+    if (m && LEGAL_PAGES.includes(m[1])) a.setAttribute('href', legalHref(m[1]) + (m[2] || ''));
+  });
+}
+
+export function setLang(lang, { reload = true } = {}) {
   const next = lang === 'en' ? 'en' : 'he';
   try {
     localStorage.setItem(LANG_KEY, next);
@@ -1527,7 +1607,8 @@ export function setLang(lang) {
     /* ignore */
   }
   applyDocumentLang(next);
-  window.location.reload();
+  // Most screens render with t() at load: reloading applies the language everywhere at once.
+  if (reload) window.location.reload();
 }
 
 export function t(key, vars) {
@@ -1596,6 +1677,7 @@ export function applyI18n(root = document) {
     const key = el.getAttribute('data-i18n-title');
     if (key) el.setAttribute('title', t(key));
   });
+  rewriteLegalLinks(root);
   const search = document.getElementById('mapSearch');
   if (search) search.setAttribute('dir', readLang() === 'en' ? 'ltr' : 'rtl');
   const desc = document.querySelector('meta[name="description"]');
@@ -1604,4 +1686,4 @@ export function applyI18n(root = document) {
   }
 }
 
-applyDocumentLang();
+if (typeof document !== 'undefined') applyDocumentLang();

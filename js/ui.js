@@ -4,7 +4,7 @@ import { getSession, invalidateSessionCache, signOut, isAdmin, hasApprovedAccess
 import { prefetchReelsShellAndFeed } from './reels-prefetch.js';
 import { initFooter } from './footer.js';
 import { initThemeControl } from './theme.js';
-import { applyDocumentLang, applyI18n, dateLocale, readLang, setLang, t } from './i18n.js';
+import { applyDocumentLang, applyI18n, dateLocale, legalHref, readLang, setLang, t } from './i18n.js';
 import { displaySpotDescription, displaySpotHeightLabel } from './spot-locale.js';
 import { isNative } from './native/platform.js';
 
@@ -28,8 +28,8 @@ const INFO_NAV = [
   { href: 'about.html', labelKey: 'nav.about' },
   { href: 'safety.html', labelKey: 'nav.safety' },
   { href: 'faq.html', labelKey: 'nav.faq' },
-  { href: 'terms.html', labelKey: 'nav.terms' },
-  { href: 'privacy.html', labelKey: 'nav.privacy' },
+  { href: 'terms.html', labelKey: 'nav.terms', legal: 'terms' },
+  { href: 'privacy.html', labelKey: 'nav.privacy', legal: 'privacy' },
   { href: CONTACT_HREF, labelKey: 'nav.contact' },
 ];
 
@@ -354,6 +354,9 @@ function ensureNavBackdrop() {
 
 export function initNav() {
   applyDocumentLang();
+  if (isNative()) {
+    import('./native/device-lang.js').then((m) => m.syncNativeLang()).catch(() => {});
+  }
   ensureBrandLogo();
   registerServiceWorker();
   scheduleReelsPrefetch();
@@ -494,7 +497,8 @@ function ensureInfoNavLinks() {
   links.innerHTML = `${INFO_NAV.map((item) => {
     const hrefFile = item.href.split('/').pop().toLowerCase();
     const active = Boolean(hrefFile && !item.href.startsWith('mailto:') && !item.href.startsWith('http') && file === hrefFile);
-    return navItemHtml(item.href, t(item.labelKey), active);
+    const href = item.legal ? legalHref(item.legal) : item.href;
+    return navItemHtml(href, t(item.labelKey), active || Boolean(item.legal && pageName() === `${item.legal}.html`));
   }).join('')}
     <li class="nav-lang">
       <button type="button" class="nav-lang-toggle" id="navLangToggle" aria-expanded="false" aria-controls="navLangMenu">${t('nav.language')}</button>

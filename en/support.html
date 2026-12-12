@@ -26,9 +26,13 @@
       }
       var theme = resolved();
       var root = document.documentElement;
-      var lang = 'he';
+      // Language (js/i18n.js readLang): saved choice > device language > English.
+      var lang = 'en';
       try {
-        lang = localStorage.getItem('senders-lang') === 'en' ? 'en' : 'he';
+        var savedLang = localStorage.getItem('senders-lang');
+        var devLang = localStorage.getItem('senders-device-lang')
+          || (navigator.languages && navigator.languages[0]) || navigator.language || '';
+        lang = savedLang === 'en' || savedLang === 'he' ? savedLang : (/^(he|iw)([-_]|$)/i.test(devLang) ? 'he' : 'en');
       } catch (e2) {}
       root.setAttribute('lang', lang);
       root.setAttribute('dir', lang === 'en' ? 'ltr' : 'rtl');
@@ -136,11 +140,12 @@
         var box = document.createElement('div');
         box.id = 'bootFailsafe';
         box.setAttribute('role', 'alert');
-        box.dir = 'rtl';
+        var he = document.documentElement.getAttribute('lang') === 'he';
+        box.dir = he ? 'rtl' : 'ltr';
         box.style.cssText = 'position:fixed;inset:auto 12px 24px 12px;z-index:2147483647;padding:16px;border-radius:14px;background:#171f28;color:#e8eef3;font:15px/1.5 system-ui,-apple-system,sans-serif;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.45);border:1px solid rgba(232,238,243,.15)';
-        box.innerHTML = '<p style="margin:0 0 12px">הטעינה לוקחת יותר מדי זמן.</p>'
-          + '<button type="button" style="font:inherit;padding:8px 18px;border:0;border-radius:999px;background:#c4a35a;color:#14110b;font-weight:600">טעינה מחדש</button>'
-          + ' <a href="/login.html" style="color:#c4a35a;margin-inline-start:12px">להתחברות</a>';
+        box.innerHTML = '<p style="margin:0 0 12px">' + (he ? 'הטעינה לוקחת יותר מדי זמן.' : 'Loading is taking too long.') + '</p>'
+          + '<button type="button" style="font:inherit;padding:8px 18px;border:0;border-radius:999px;background:#c4a35a;color:#14110b;font-weight:600">' + (he ? 'טעינה מחדש' : 'Reload') + '</button>'
+          + ' <a href="/login.html" style="color:#c4a35a;margin-inline-start:12px">' + (he ? 'להתחברות' : 'Sign in') + '</a>';
         box.querySelector('button').onclick = function () { location.reload(); };
         (document.body || document.documentElement).appendChild(box);
       }, 6000);
