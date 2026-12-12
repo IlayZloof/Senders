@@ -99,6 +99,9 @@ jobs:
           VITE_SUPABASE_URL: ${{ env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_URL_PROD || secrets.VITE_SUPABASE_URL_DEV || secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_ANON_KEY_PROD || secrets.VITE_SUPABASE_ANON_KEY_DEV || secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_GOOGLE_WEB_CLIENT_ID: ${{ env.ENV_NAME == 'prod' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV }}
+          # Optional repo variables (not secrets): API/share origin while the aviz.co.il routes are not live,
+          # e.g. APP_ORIGIN_PROD=https://senders-ops.ilay-zloof.workers.dev. Empty = config/<env>.env.
+          VITE_APP_ORIGIN: ${{ env.ENV_NAME == 'prod' && vars.APP_ORIGIN_PROD || vars.APP_ORIGIN_DEV }}
           VITE_GOOGLE_IOS_CLIENT_ID: ${{ env.ENV_NAME == 'prod' && secrets.VITE_GOOGLE_IOS_CLIENT_ID_PROD || secrets.VITE_GOOGLE_IOS_CLIENT_ID_DEV }}
           VITE_PUSH_ENABLED: ${{ (env.ENV_NAME == 'prod' && secrets.GOOGLE_SERVICE_INFO_PLIST_PROD || secrets.GOOGLE_SERVICE_INFO_PLIST_DEV) != '' }}
         run: |

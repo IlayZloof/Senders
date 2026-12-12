@@ -2,6 +2,12 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "senders-ops",
   "account_id": "83c5a33a4c7060584bb5f76d1d234dab",
+  // Custom domains (docs/native-apps.md "Domains"): senders.aviz.co.il / dev.senders.aviz.co.il are in
+  // the aviz.co.il zone, which lives in a different Cloudflare account than this Worker. A route only
+  // works from the zone's account, so it stays disabled until the Worker moves there (or the zone is
+  // shared). Until then the workers.dev URLs keep working. Example once possible:
+  // "routes": [{ "pattern": "senders.aviz.co.il", "custom_domain": true }],
+  // (senders-dev: { "pattern": "dev.senders.aviz.co.il", "custom_domain": true } via --name senders-dev / env)
   "compatibility_date": "2026-09-19",
   "main": "worker.js",
   "observability": {
