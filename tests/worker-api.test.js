@@ -246,7 +246,7 @@ describe('media (R2)', () => {
   });
 
   it('parses media keys from stored URLs', () => {
-    expect(mediaKeyFromUrl('https://senders.aviz.co.il/media/videos/u1/a.mp4?x=1')).toBe('videos/u1/a.mp4');
+    expect(mediaKeyFromUrl('https://senders-ops.ilay-zloof.workers.dev/media/videos/u1/a.mp4?x=1')).toBe('videos/u1/a.mp4');
     expect(mediaKeyFromUrl('https://x.supabase.co/storage/v1/object/public/jump-videos/u1/a.mp4')).toBe('');
     expect(isMediaKey('videos/u1/../a.mp4')).toBe(false);
   });

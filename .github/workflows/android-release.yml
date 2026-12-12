@@ -1,6 +1,6 @@
 # Android app (Capacitor, docs/native-apps.md) -> Google Play internal testing.
-#   push to dev  -> co.aviz.senders.dev "Senders Dev" (config/dev.env, https://dev.senders.aviz.co.il)
-#   push to main -> co.aviz.senders     "Senders"     (config/prod.env, https://senders.aviz.co.il)
+#   push to dev  -> co.aviz.senders.dev "Senders Dev" (config/dev.env, https://senders-dev.ilay-zloof.workers.dev)
+#   push to main -> co.aviz.senders     "Senders"     (config/prod.env, https://senders-ops.ilay-zloof.workers.dev)
 # Web-only changes (worker, rules, migration, docs) are skipped by paths-ignore; a newer push cancels the running one.
 #
 # Missing secrets never fail the run: the `config` job reports what is missing (warning annotations) and
@@ -160,8 +160,8 @@ jobs:
       # vars override config/<env>.env (vite.config.js). Public values only.
       - name: Build the web app (config/${{ env.ENV_NAME }}.env)
         env:
-          # Optional repo variables (not secrets): API/share origin while the aviz.co.il routes are not live,
-          # e.g. APP_ORIGIN_PROD=https://senders-ops.ilay-zloof.workers.dev. Empty = config/<env>.env.
+          # Optional repo variables (not secrets): override of the API/share origin (e.g. a custom domain later);
+          # config/<env>.env already points at the workers.dev host. Empty = config/<env>.env.
           VITE_APP_ORIGIN: ${{ (env.ENV_NAME == 'prod' && vars.APP_ORIGIN_PROD || '') || (env.ENV_NAME == 'dev' && vars.APP_ORIGIN_DEV || '') }}
         run: |
           npx vite build --mode "$ENV_NAME"

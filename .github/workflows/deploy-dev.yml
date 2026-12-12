@@ -3,8 +3,7 @@ name: Deploy preview (senders-dev)
 # Preview deploy: every push to dev builds the site with config/dev.env and deploys the senders-dev
 # Worker (wrangler env "dev": FIREBASE_PROJECT_ID senders-aviz-dev and R2 senders-media-dev), so changes
 # can be checked on a phone before "promote". Production is untouched.
-# URL: https://senders-dev.ilay-zloof.workers.dev until the Worker moves to the Cloudflare account that holds
-# aviz.co.il, then https://dev.senders.aviz.co.il (docs/native-apps.md "Domains").
+# URL: https://senders-dev.ilay-zloof.workers.dev (custom domain later, docs/native-apps.md "Domains").
 #
 # Guard: if config/dev.env ever holds __MISSING_ Firebase placeholders again this workflow skips with a
 # warning. It never falls back to the prod project.

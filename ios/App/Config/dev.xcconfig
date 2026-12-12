@@ -1,4 +1,4 @@
-// DEV app (branch dev): TestFlight Internal, talks to https://dev.senders.aviz.co.il.
+// DEV app (branch dev): TestFlight Internal, talks to https://senders-dev.ilay-zloof.workers.dev.
 // Used through Env.xcconfig (the project's base configuration). docs/native-apps.md
 PRODUCT_BUNDLE_IDENTIFIER = co.aviz.senders.dev
 APP_DISPLAY_NAME = Senders Dev

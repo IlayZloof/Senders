@@ -16,9 +16,9 @@ Supabase is no longer used. `migration/` holds the one-time move and the old SQL
 | Bundle id / application id | `co.aviz.senders.dev` | `co.aviz.senders` |
 | App name | Senders Dev | Senders |
 | Web config | `config/dev.env` | `config/prod.env` |
-| App origin (`VITE_APP_ORIGIN`) | https://dev.senders.aviz.co.il | https://senders.aviz.co.il |
-| Worker today | senders-dev.ilay-zloof.workers.dev (`wrangler --env dev`) | senders-ops.ilay-zloof.workers.dev |
-| Domain (once the Worker is in the aviz.co.il account, see "Domains") | https://dev.senders.aviz.co.il | https://senders.aviz.co.il |
+| Worker | `senders-dev` (`wrangler --env dev`) | `senders-ops` |
+| Site + app origin (`VITE_APP_ORIGIN`) | https://senders-dev.ilay-zloof.workers.dev | https://senders-ops.ilay-zloof.workers.dev |
+| Custom domain | none (see "Domains") | none (see "Domains") |
 | Firebase project | `senders-aviz-dev` (number / sender id `1080770441179`) | `senders-aviz` (number / sender id `249607581768`) |
 | Firestore / Auth | Firestore `eur3`; Auth: Email, Google, Apple | Firestore `eur3`; Auth: Email, Google, Apple |
 | `.firebaserc` alias, `wrangler.jsonc` `FIREBASE_PROJECT_ID` | `dev` → `senders-aviz-dev`, `env.dev` | `prod` → `senders-aviz`, top level |
@@ -61,7 +61,7 @@ Supabase is no longer used. `migration/` holds the one-time move and the old SQL
   - `apiUrl(path)`: the app calls the Worker at `VITE_APP_ORIGIN`;
   - `publicUrl(path)`.
 - **Worker CORS** (`worker.js`): `/api/*` allows `DEFAULT_ALLOWED_ORIGINS` (the Capacitor origins, localhost,
-  both domains, the workers.dev hosts) plus the Worker var `ALLOWED_ORIGINS`. Methods: GET, POST, PUT, OPTIONS.
+  the two workers.dev hosts) plus the Worker var `ALLOWED_ORIGINS`. Methods: GET, POST, PUT, OPTIONS.
 - **Local mode.** Without a usable Firebase config (dev today), the client runs on localStorage only,
   as before (`readFirebaseConfig()` returns null).
 
@@ -217,8 +217,7 @@ Setup per Firebase project:
 
    | senders-aviz (prod) | senders-aviz-dev (dev) |
    |---|---|
-   | `senders.aviz.co.il` | `dev.senders.aviz.co.il` |
-   | `senders-ops.ilay-zloof.workers.dev` (while it serves the site) | `senders-dev.ilay-zloof.workers.dev` |
+   | `senders-ops.ilay-zloof.workers.dev` | `senders-dev.ilay-zloof.workers.dev` |
    | `localhost` (default entry, keep it) | `localhost` (default entry, keep it) |
    | `senders-aviz.firebaseapp.com`, `senders-aviz.web.app` (default) | `senders-aviz-dev.firebaseapp.com`, `senders-aviz-dev.web.app` (default) |
 
@@ -300,12 +299,12 @@ Static pages in Hebrew and English (`*.html`, `en/*.html`), open without sign-in
 
 | Page | URL for the stores |
 |---|---|
-| Privacy policy | https://senders.aviz.co.il/privacy · https://senders.aviz.co.il/en/privacy |
-| Terms of use | https://senders.aviz.co.il/terms · /en/terms |
-| Support | https://senders.aviz.co.il/support · /en/support |
-| Account deletion | https://senders.aviz.co.il/delete-account · /en/delete-account |
+| Privacy policy | https://senders-ops.ilay-zloof.workers.dev/privacy · https://senders-ops.ilay-zloof.workers.dev/en/privacy |
+| Terms of use | https://senders-ops.ilay-zloof.workers.dev/terms · /en/terms |
+| Support | https://senders-ops.ilay-zloof.workers.dev/support · /en/support |
+| Account deletion | https://senders-ops.ilay-zloof.workers.dev/delete-account · /en/delete-account |
 
-Until the domain is routed, use `https://senders-ops.ilay-zloof.workers.dev/...`. The extensionless URLs
+If a custom domain is added later, update these URLs in App Store Connect and Play Console. The extensionless URLs
 work through Cloudflare's auto-trailing-slash HTML handling. The terms say:
 
 - zero tolerance for objectionable content;
@@ -327,26 +326,23 @@ The support email is `VITE_SUPPORT_EMAIL` (placeholder `__SUPPORT_EMAIL__`). The
 `deploy-dev.yml` builds with `npm run build:dev`, `deploy.yml` with `npm run build:prod`.
 
 **Note:** the production site was fully noindex before this change. The first prod deploy after merge makes it indexable.
-The prod workers.dev host would be indexed too until the custom domain is live.
+The prod workers.dev host is the indexed site (there is no custom domain).
 
 ## Domains
 
-`senders.aviz.co.il` and `dev.senders.aviz.co.il` are in the aviz.co.il zone of the Freestyle/Avi Cloudflare account. The
-Worker is in the Senders account (`account_id` in `wrangler.jsonc`). A route or custom domain only works from the zone's account, so
-`wrangler.jsonc` only has a commented example and the workers.dev deploys stay as they are. Options:
+There is **no custom domain in DNS**. Both environments are served from workers.dev, and every origin points
+there: `config/<env>.env` `VITE_APP_ORIGIN`, the Worker CORS list (`worker.js` `DEFAULT_ALLOWED_ORIGINS`), the
+Firebase authorized domains, the store URLs of the legal pages and the GitHub environment URLs.
 
-1. Move the Worker to the Avi account.
-2. Add a CNAME in the zone pointing to the workers.dev host. This alone does not work for Workers: you need a route in the same account.
-3. Ask Cloudflare for a cross-account custom hostname (SSL for SaaS).
+| | dev | prod |
+|---|---|---|
+| Origin | https://senders-dev.ilay-zloof.workers.dev | https://senders-ops.ilay-zloof.workers.dev |
 
-**Dev URL.** Dev is https://dev.senders.aviz.co.il once the Worker moves to the account holding aviz.co.il.
-Until then dev is the dev Worker's workers.dev URL, **https://senders-dev.ilay-zloof.workers.dev** (prod:
-https://senders-ops.ilay-zloof.workers.dev). Both are in the Worker CORS list and must be Firebase authorized
-domains (see "Sign-in").
-
-Until then, set the repo **variables** `APP_ORIGIN_PROD` / `APP_ORIGIN_DEV` to the workers.dev URLs. The native
-CI then builds the apps against them (`VITE_APP_ORIGIN`). Otherwise the app's API calls (account deletion, push
-registration, Maps link resolve) go to a domain that does not serve the Worker yet.
+**Custom domain later.** The Worker lives in the Senders Cloudflare account (`account_id` in `wrangler.jsonc`); a route
+or custom domain only works from the account that holds the zone. When a domain exists: add a `routes` entry in
+`wrangler.jsonc`, set `VITE_APP_ORIGIN` in `config/<env>.env`, add the origin to `ALLOWED_ORIGINS` (or
+`DEFAULT_ALLOWED_ORIGINS`), add it to the Firebase authorized domains, and update the store URLs. The repo variables
+`APP_ORIGIN_PROD` / `APP_ORIGIN_DEV` can override the app's origin in the native CI without a commit.
 
 ## CI
 
@@ -454,7 +450,7 @@ GitHub secrets that **exist** today (Dec 2026): `ANDROID_KEYSTORE_BASE64`, `ANDR
 | `DEPLOY_FIRESTORE_RULES_PROD` / `_DEV` | `true` turns the rules job on (like Freestyle) | — | GitHub **variables** | Off unless set to `true` |
 | `GOOGLE_SERVICES_JSON_PROD` / `_DEV` | base64 `google-services.json` (Android push), from senders-aviz / senders-aviz-dev | Firebase → Android apps | GitHub secrets | **Missing** (apps built without push) |
 | `GOOGLE_SERVICE_INFO_PLIST_PROD` / `_DEV` | base64 `GoogleService-Info.plist` (turns iOS push on), from senders-aviz / senders-aviz-dev | Firebase → iOS apps | GitHub secrets | **Missing** (apps built without push) |
-| `APP_ORIGIN_PROD`, `APP_ORIGIN_DEV` | API origin for the apps until the domain is live (the workers.dev URLs) | — | GitHub **variables** | Not set |
+| `APP_ORIGIN_PROD`, `APP_ORIGIN_DEV` | Optional override of the apps' API origin (default: `config/<env>.env`, the workers.dev URLs) | — | GitHub **variables** | Not set (not needed) |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | Worker admin access: Firestore, Auth admin, FCM (roles: Cloud Datastore User, Firebase Authentication Admin, Firebase Cloud Messaging API Admin) | Firebase → Service accounts of **the same project** as `FIREBASE_PROJECT_ID` | **Worker secret** (`senders-ops` → senders-aviz, `senders-dev` → senders-aviz-dev) | Missing → `/api/*` returns 503 `not_configured` |
 | `PUSH_WEBHOOK_SECRET` | `x-push-secret` for internal sends | `openssl rand -hex 32` | Worker secret | Missing (optional) |
 | `APNS_KEY_ID` = `MWRK5JWLRC`, `APNS_TEAM_ID` = `6JUBUYK73K`, `APNS_KEY_P8` | Direct APNs from the Worker | Apple Developer → Keys. **The `.p8` is held by DA** | Worker secrets | Missing (`.p8`). APNs itself is configured in both Firebase projects |
@@ -485,7 +481,7 @@ GitHub secrets that **exist** today (Dec 2026): `ANDROID_KEYSTORE_BASE64`, `ANDR
    or `npm run deploy-rules -- --project prod|dev` locally.
 7. **Push files**: `GOOGLE_SERVICES_JSON_*` / `GOOGLE_SERVICE_INFO_PLIST_*` from each project.
 8. **Migration**: `migration/README.md` (dry run, migrate, `auth:import`, verification) during a short write freeze.
-9. Domain routing (see "Domains") or the `APP_ORIGIN_*` variables. Support email, terms review, 1024 px icon master.
+9. Support email, terms review, 1024 px icon master. (A custom domain is optional, see "Domains".)
 
 **Note:** the account-deletion endpoint can't be checked end to end until blockers 1, 2 and 5 are done.
 

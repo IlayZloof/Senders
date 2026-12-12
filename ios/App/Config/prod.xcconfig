@@ -1,4 +1,4 @@
-// PROD app (branch main): TestFlight, talks to https://senders.aviz.co.il.
+// PROD app (branch main): TestFlight, talks to https://senders-ops.ilay-zloof.workers.dev.
 // Used through Env.xcconfig (the project's base configuration). docs/native-apps.md
 PRODUCT_BUNDLE_IDENTIFIER = co.aviz.senders
 APP_DISPLAY_NAME = Senders

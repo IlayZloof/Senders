@@ -117,8 +117,8 @@ jobs:
       # override config/<env>.env (vite.config.js). Public values only.
       - name: Build the web app (config/${{ env.ENV_NAME }}.env)
         env:
-          # Optional repo variables (not secrets): API/share origin while the aviz.co.il routes are not live,
-          # e.g. APP_ORIGIN_DEV=https://senders-dev.ilay-zloof.workers.dev. Empty = config/<env>.env.
+          # Optional repo variables (not secrets): override of the API/share origin (e.g. a custom domain later);
+          # config/<env>.env already points at the workers.dev host. Empty = config/<env>.env.
           VITE_APP_ORIGIN: ${{ (env.ENV_NAME == 'prod' && vars.APP_ORIGIN_PROD || '') || (env.ENV_NAME == 'dev' && vars.APP_ORIGIN_DEV || '') }}
           VITE_PUSH_ENABLED: ${{ ((env.ENV_NAME == 'prod' && secrets.GOOGLE_SERVICE_INFO_PLIST_PROD || '') || (env.ENV_NAME == 'dev' && secrets.GOOGLE_SERVICE_INFO_PLIST_DEV || '')) != '' }}
         run: |

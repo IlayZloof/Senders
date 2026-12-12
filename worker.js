@@ -43,7 +43,7 @@ const NAV_HEADERS = {
 /**
  * Origins that may call /api/* from a browser/WebView. The iOS/Android apps (Capacitor) run on
  * capacitor://localhost (iOS) and https://localhost (Android). Override/extend with the Worker var
- * ALLOWED_ORIGINS (comma separated). docs/native-apps.md
+ * ALLOWED_ORIGINS (comma separated; add a custom domain there once one is routed). docs/native-apps.md
  */
 export const DEFAULT_ALLOWED_ORIGINS = [
   'capacitor://localhost',
@@ -51,8 +51,6 @@ export const DEFAULT_ALLOWED_ORIGINS = [
   'http://localhost',
   'http://localhost:5173',
   'http://localhost:4173',
-  'https://senders.aviz.co.il',
-  'https://dev.senders.aviz.co.il',
   'https://senders-ops.ilay-zloof.workers.dev',
   'https://senders-dev.ilay-zloof.workers.dev',
 ];
