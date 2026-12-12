@@ -95,6 +95,7 @@
     import { t } from './js/i18n.js';
     import { bindAvatarCrop } from './js/avatar-crop.js';
     import { getSession, updateProfile, updateProfileAvatar, clearProfileAvatar } from './js/store.js';
+    import { mountAccountDelete } from './js/account-delete.js';
 
     initNav();
 
@@ -164,6 +165,7 @@
               <button type="submit" class="btn btn-primary" id="editSaveBtn">${t('editProfile.save')}</button>
             </div>
           </form>
+          <div id="accountDeleteMount"></div>
         </div>
 
         <div class="ig-avatar-modal" id="avatarModal" hidden>
@@ -199,6 +201,7 @@
       `;
 
       bindEditChrome();
+      mountAccountDelete(document.getElementById('accountDeleteMount'));
     }
 
     function bindEditChrome() {

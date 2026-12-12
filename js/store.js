@@ -9,7 +9,7 @@ import {
 } from './data-guards.js';
 
 import { reportMissingSchema } from './missing-feature.js';
-import { isNative, nativePlatform, publicUrl } from './native/platform.js';
+import { apiUrl, isNative, nativePlatform, publicUrl } from './native/platform.js';
 /** config/<env>.env placeholders (__MISSING_...__) count as "not configured". */
 function configured(value) {
   const v = String(value || '').trim();
@@ -851,6 +851,75 @@ export async function signOut() {
   }
   localStorage.removeItem(LS_SESSION);
   invalidateSessionCache();
+}
+
+/** Current Supabase access token, or '' (for the Worker's authenticated /api/* endpoints). */
+export async function getAccessToken() {
+  if (!supabase) return '';
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data?.session?.access_token || '';
+  } catch {
+    return '';
+  }
+}
+
+/** POST to an authenticated Worker endpoint; throws Error with .code from the JSON answer. */
+export async function callWorkerApi(path, body = {}) {
+  const token = await getAccessToken();
+  if (!token) throw Object.assign(new Error('unauthenticated'), { code: 'unauthenticated' });
+  let res;
+  try {
+    res = await fetch(apiUrl(path), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    throw Object.assign(new Error('network'), { code: 'network', cause: err });
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const code = data?.error || `http_${res.status}`;
+    throw Object.assign(new Error(code), { code, status: res.status });
+  }
+  return data;
+}
+
+/** Local keys that belong to the signed-in person (cleared after account deletion). */
+const PERSONAL_LOCAL_KEYS = [LS_SESSION, LS_FAVORITES, LS_AVATARS, LS_BIOS, 'senders_auth_redirect'];
+
+/**
+ * Permanently delete the signed-in account (docs/native-apps.md "Account deletion"): the Worker
+ * deletes the user's videos in storage, their rows and the auth user. Then the local session is
+ * dropped (the server session no longer exists).
+ */
+export async function deleteMyAccount() {
+  if (!supabase) throw Object.assign(new Error('no_cloud'), { code: 'no_cloud' });
+  const result = await callWorkerApi('/api/account/delete', { confirm: 'DELETE' });
+  if (isNative()) {
+    try {
+      const { nativeSignOut } = await loadNativeAuth();
+      await nativeSignOut();
+    } catch {
+      /* best effort */
+    }
+  }
+  try {
+    await supabase.auth.signOut({ scope: 'local' });
+  } catch {
+    /* the user is gone server-side; local cleanup below */
+  }
+  for (const key of PERSONAL_LOCAL_KEYS) {
+    try {
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+  }
+  invalidateSessionCache();
+  return result;
 }
 
 export async function requestPasswordReset(email) {

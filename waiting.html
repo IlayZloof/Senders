@@ -84,6 +84,7 @@
           <h1 class="page-title" data-i18n="wait.title">ממתין לאישור כניסה לאתר</h1>
           <p class="page-desc" data-i18n="wait.lead">קיבלנו את הבקשה. ברגע שהחשבון יופעל אפשר להיכנס.</p>
           <button type="button" class="btn btn-ghost" id="waitLogout" data-i18n="wait.logout">התנתקות</button>
+          <div id="accountDeleteMount"></div>
         </div>
       </div>
     </section>
@@ -92,8 +93,17 @@
   <script type="module">
     import { initNav } from './js/ui.js';
     import { getSession, signOut, hasApprovedAccess, isWaitingAccess, isAdmin } from './js/store.js';
+    import { mountAccountDelete } from './js/account-delete.js';
 
     initNav();
+    // Accounts waiting for approval can delete themselves too (App Store 5.1.1(v)).
+    let deleting = false;
+    mountAccountDelete(document.getElementById('accountDeleteMount'), {
+      onDeleted: () => {
+        deleting = true;
+        setTimeout(() => window.location.replace('login.html'), 1200);
+      },
+    });
 
     function routeFromSession(session) {
       if (!session) {
@@ -110,6 +120,7 @@
     }
 
     function check() {
+      if (deleting) return;
       getSession().then(routeFromSession).catch(() => {
         window.location.replace('login.html');
       });

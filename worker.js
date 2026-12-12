@@ -5,6 +5,8 @@ import {
   isAllowedMapHost,
   parseMapLink,
 } from './js/map-link.js';
+import { HttpError } from './server/supabase.js';
+import { handleAccountDelete } from './server/account.js';
 
 const MAX_REDIRECTS = 5;
 const MAX_URL_LEN = 2048;
@@ -350,11 +352,41 @@ function isMapsResolvePath(pathname) {
   return pathname === '/api/resolve-maps-url' || pathname === '/api/expand-map-url';
 }
 
+/**
+ * Authenticated JSON endpoints (Supabase access token in Authorization). Strict CORS: only the
+ * allowed origins (incl. the Capacitor apps) get CORS headers. docs/native-apps.md
+ */
+export const API_ROUTES = {
+  '/api/account/delete': handleAccountDelete,
+};
+
+export async function handleApi(request, env, handler, ctx) {
+  const cors = corsHeaders(request, env, { strict: true });
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: cors });
+  }
+  try {
+    const out = await handler(request, env, ctx);
+    return json(out ?? { ok: true }, 200, cors);
+  } catch (err) {
+    if (err instanceof HttpError) {
+      if (err.status >= 500) console.error(JSON.stringify({ event: 'api_error', path: new URL(request.url).pathname, code: err.code, detail: err.detail }));
+      return json({ error: err.code }, err.status, cors);
+    }
+    console.error(JSON.stringify({ event: 'api_crash', path: new URL(request.url).pathname, message: String(err?.message || err) }));
+    return json({ error: 'server_error' }, 500, cors);
+  }
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (isMapsResolvePath(url.pathname)) {
       return handleResolveMapsUrl(request, env);
+    }
+    const route = API_ROUTES[url.pathname];
+    if (route) {
+      return handleApi(request, env, route, ctx);
     }
     return env.ASSETS.fetch(request);
   },

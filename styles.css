@@ -4636,3 +4636,60 @@ html.auth-boot-resolving .auth-card #authResolving {
 }
 
 
+
+/* ---- Account deletion (js/account-delete.js) + report/block (js/moderation.js) ---- */
+.btn-danger {
+  background: #c0392b;
+  color: #fff;
+  border: 1px solid #c0392b;
+}
+.btn-danger:hover:not(:disabled) {
+  background: #a93226;
+}
+.btn-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-danger-ghost {
+  background: transparent;
+  color: #e57368;
+  border: 1.5px solid rgba(229, 115, 104, 0.5);
+}
+.btn-danger-ghost:hover {
+  border-color: #e57368;
+}
+.account-delete {
+  margin-top: 2rem;
+  padding: 1.25rem;
+  border: 1px solid rgba(229, 115, 104, 0.35);
+  border-radius: 14px;
+  background: var(--bg-card);
+  text-align: start;
+}
+.account-delete-title {
+  font-size: 1.05rem;
+  margin: 0 0 0.5rem;
+}
+.account-delete-lead {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  margin: 0 0 1rem;
+  line-height: 1.55;
+}
+.account-delete-confirm {
+  margin-top: 1rem;
+}
+.account-delete-confirm input {
+  width: 100%;
+}
+.account-delete-actions {
+  display: flex;
+  gap: 0.6rem;
+  justify-content: flex-end;
+  margin-top: 0.75rem;
+  flex-wrap: wrap;
+}
+.account-delete-help {
+  margin-top: 0.9rem;
+  font-size: 0.82rem;
+}
