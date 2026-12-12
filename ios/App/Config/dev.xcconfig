@@ -1,0 +1,8 @@
+// DEV app (branch dev): TestFlight Internal, talks to https://dev.senders.aviz.co.il.
+// Used through Env.xcconfig (the project's base configuration). docs/native-apps.md
+PRODUCT_BUNDLE_IDENTIFIER = co.aviz.senders.dev
+APP_DISPLAY_NAME = Senders Dev
+DEVELOPMENT_TEAM = 6JUBUYK73K
+CODE_SIGN_STYLE = Automatic
+// Push: development APNs for local/debug builds; Release (TestFlight/App Store) builds are re-signed
+// with the production aps-environment by Xcode's automatic signing.

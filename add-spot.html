@@ -247,6 +247,7 @@
     import { addSpot, normalizeInstagramUrl } from './js/store.js';
     import { t } from './js/i18n.js';
     import { MAP_LINK_ERRORS, parseMapLink } from './js/map-link.js';
+    import { apiUrl } from './js/native/platform.js';
 
     function parseInstagramUrl(raw) {
       const value = String(raw || '').trim();
@@ -351,7 +352,7 @@
     }
 
     async function expandMapUrl(raw) {
-      const res = await fetch('/api/resolve-maps-url', {
+      const res = await fetch(apiUrl('/api/resolve-maps-url'), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ url: raw }),

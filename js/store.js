@@ -9,6 +9,7 @@ import {
 } from './data-guards.js';
 
 import { reportMissingSchema } from './missing-feature.js';
+import { publicUrl } from './native/platform.js';
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const ADMIN_EMAILS = (
@@ -766,7 +767,7 @@ export async function requestPasswordReset(email) {
 
   if (useCloud()) {
     const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
-      redirectTo: `${window.location.origin}/login.html`,
+      redirectTo: publicUrl('/login.html'),
     });
     if (error) throw error;
     return { sent: true };

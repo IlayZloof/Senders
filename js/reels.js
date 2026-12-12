@@ -29,6 +29,7 @@ import {
   updateJumpVideo,
 } from './store.js';
 import { mountClipEditor } from './clip-editor.js';
+import { publicUrl } from './native/platform.js';
 import { bindUploadSpotPicker, emptySpotMediaHtml, getSpotImage } from './spots-util.js';
 import { dateLocale, regionLabel, t } from './i18n.js';
 import { displaySpotDescription, displaySpotName, displaySpotWarnings, spotNameEquals } from './spot-locale.js';
@@ -70,7 +71,7 @@ function loginRedirect(extra = '') {
 }
 
 function reelShareUrl(videoId) {
-  return new URL(`reels.html?v=${encodeURIComponent(videoId)}`, window.location.origin).href;
+  return publicUrl(`/reels.html?v=${encodeURIComponent(videoId)}`);
 }
 
 function profileUrlForUser(userId) {

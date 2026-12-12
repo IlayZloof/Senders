@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <!-- app_name / title_activity_main come from -PAPP_LABEL (app/build.gradle resValue). -->
+    <string name="package_name">co.aviz.senders</string>
+    <string name="custom_url_scheme">co.aviz.senders</string>
+</resources>

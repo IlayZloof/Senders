@@ -6,6 +6,7 @@ import { initFooter } from './footer.js';
 import { initThemeControl } from './theme.js';
 import { applyDocumentLang, applyI18n, dateLocale, readLang, setLang, t } from './i18n.js';
 import { displaySpotDescription, displaySpotHeightLabel } from './spot-locale.js';
+import { isNative } from './native/platform.js';
 
 const USERS_NAV_ID = 'navUsersLink';
 const ADMIN_NAV_ID = 'navAdminLink';
@@ -52,6 +53,9 @@ function ensureBrandLogo() {
 }
 
 function registerServiceWorker() {
+  // No service worker (and no stale-version reload) inside the iOS/Android app: the web bundle is
+  // shipped in the app itself and updates with the app (docs/native-apps.md).
+  if (isNative()) return;
   if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return;
   navigator.serviceWorker.register('/sw.js').then((reg) => {
     startStaleVersionGuard(reg);

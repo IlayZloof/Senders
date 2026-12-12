@@ -12,11 +12,18 @@
     "deploy": "npm run build && mkdir -p .wrangler-tmp && TMPDIR=\"$PWD/.wrangler-tmp\" wrangler deploy --config wrangler.jsonc --no-autoconfig"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
+    "typescript": "^5.9.3",
     "vite": "^6.3.5",
     "vitest": "^3.2.7",
     "wrangler": "^4.123.0"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/ios": "^9.2.0",
+    "@capacitor/push-notifications": "^9.0.2",
+    "@capgo/capacitor-social-login": "^9.0.2",
     "@supabase/supabase-js": "^2.110.2",
     "leaflet": "^1.9.4"
   }

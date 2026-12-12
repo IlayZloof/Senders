@@ -9,3 +9,19 @@ dist/
 .DS_Store
 public/videos/
 supabase/.temp/
+
+# Capacitor: the app's web bundle is generated (scripts/prepare-native-web.mjs)
+native-web/
+
+# Firebase client config for push (docs/native-apps.md "Push"): never committed, CI writes them
+# from GOOGLE_SERVICES_JSON_* / GOOGLE_SERVICE_INFO_PLIST_* secrets.
+google-services.json
+GoogleService-Info.plist
+
+# Secrets: never commit
+*service-account*.json
+.dev.vars
+.dev.vars.*
+*.jks
+*.keystore
+*.p8

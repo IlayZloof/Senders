@@ -22,19 +22,59 @@ const NAV_HEADERS = {
   'Cache-Control': 'no-cache',
 };
 
-const CORS = {
-  'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'POST, OPTIONS',
-  'access-control-allow-headers': 'content-type',
-};
+/**
+ * Origins that may call /api/* from a browser/WebView. The iOS/Android apps (Capacitor) run on
+ * capacitor://localhost (iOS) and https://localhost (Android). Override/extend with the Worker var
+ * ALLOWED_ORIGINS (comma separated). docs/native-apps.md
+ */
+export const DEFAULT_ALLOWED_ORIGINS = [
+  'capacitor://localhost',
+  'https://localhost',
+  'http://localhost',
+  'http://localhost:5173',
+  'http://localhost:4173',
+  'https://senders.aviz.co.il',
+  'https://dev.senders.aviz.co.il',
+  'https://senders-ops.ilay-zloof.workers.dev',
+  'https://senders-dev.ilay-zloof.workers.dev',
+];
 
-function json(body, status = 200) {
+export function allowedOrigins(env) {
+  const extra = String(env?.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  return new Set([...DEFAULT_ALLOWED_ORIGINS, ...extra]);
+}
+
+/**
+ * CORS headers for a request. Public endpoints (maps resolver) keep `*` for unknown origins, as
+ * before; authenticated endpoints (`strict`) only answer allowed origins.
+ */
+export function corsHeaders(request, env, { strict = false } = {}) {
+  const origin = request?.headers?.get?.('Origin') || '';
+  const allowed = origin && allowedOrigins(env).has(origin);
+  const headers = {
+    'access-control-allow-methods': 'POST, OPTIONS',
+    'access-control-allow-headers': 'content-type, authorization',
+    'access-control-max-age': '86400',
+  };
+  if (allowed) {
+    headers['access-control-allow-origin'] = origin;
+    headers.vary = 'Origin';
+  } else if (!strict) {
+    headers['access-control-allow-origin'] = '*';
+  }
+  return headers;
+}
+
+function json(body, status = 200, cors = corsHeaders(null, null)) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
-      ...CORS,
+      ...cors,
     },
   });
 }
@@ -269,17 +309,18 @@ async function readRequestUrl(request) {
   return form?.get('url') || '';
 }
 
-async function handleResolveMapsUrl(request) {
+async function handleResolveMapsUrl(request, env) {
+  const cors = corsHeaders(request, env);
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: CORS });
+    return new Response(null, { status: 204, headers: cors });
   }
   if (request.method !== 'POST') {
-    return json({ error: 'method' }, 405);
+    return json({ error: 'method' }, 405, cors);
   }
 
   const raw = await readRequestUrl(request);
   if (!raw) {
-    return json({ error: 'invalid' }, 400);
+    return json({ error: 'invalid' }, 400, cors);
   }
 
   try {
@@ -290,18 +331,18 @@ async function handleResolveMapsUrl(request) {
         lat: result.lat,
         lng: result.lng,
         name: result.name || '',
-      });
+      }, 200, cors);
     }
     if (result.error === 'invalid') {
-      return json({ error: 'invalid' }, 400);
+      return json({ error: 'invalid' }, 400, cors);
     }
     return json({
       url: result.url || '',
       error: 'no_coords',
       name: result.name || '',
-    }, 422);
+    }, 422, cors);
   } catch {
-    return json({ error: 'expand_failed' }, 502);
+    return json({ error: 'expand_failed' }, 502, cors);
   }
 }
 
@@ -313,7 +354,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (isMapsResolvePath(url.pathname)) {
-      return handleResolveMapsUrl(request);
+      return handleResolveMapsUrl(request, env);
     }
     return env.ASSETS.fetch(request);
   },
