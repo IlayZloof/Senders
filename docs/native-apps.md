@@ -18,14 +18,20 @@ Supabase is no longer used. `migration/` holds the one-time move and the old SQL
 | Web config | `config/dev.env` | `config/prod.env` |
 | App origin (`VITE_APP_ORIGIN`) | https://dev.senders.aviz.co.il | https://senders.aviz.co.il |
 | Worker today | senders-dev.ilay-zloof.workers.dev (`wrangler --env dev`) | senders-ops.ilay-zloof.workers.dev |
-| Firebase project | **does not exist yet** (`__MISSING_DEV_FIREBASE_*__` placeholders) | `senders-aviz` (number / sender id `249607581768`) |
+| Domain (once the Worker is in the aviz.co.il account, see "Domains") | https://dev.senders.aviz.co.il | https://senders.aviz.co.il |
+| Firebase project | `senders-aviz-dev` (number / sender id `1080770441179`) | `senders-aviz` (number / sender id `249607581768`) |
+| Firestore / Auth | Firestore `eur3`; Auth: Email, Google, Apple | Firestore `eur3`; Auth: Email, Google, Apple |
+| `.firebaserc` alias, `wrangler.jsonc` `FIREBASE_PROJECT_ID` | `dev` → `senders-aviz-dev`, `env.dev` | `prod` → `senders-aviz`, top level |
+| App Store Connect | `co.aviz.senders.dev` | `co.aviz.senders`, app id `6846501258` |
 | R2 bucket (binding `MEDIA`) | `senders-media-dev` (**to create**) | `senders-media-prod` (**to create**) |
 | Search engines | noindex | indexable (except private pages) |
 
 **Dev never falls back to prod.**
 
-- The dev web deploy and the dev app builds skip with a warning while `config/dev.env` holds placeholders.
-- The dev Worker answers `503 project_not_configured` until `FIREBASE_PROJECT_ID` is set in `wrangler.jsonc` `env.dev`.
+- The dev web deploy and the dev app builds skip with a warning if `config/dev.env` ever holds `__MISSING_` placeholders again.
+- A Worker with an empty `FIREBASE_PROJECT_ID` answers `503 project_not_configured`.
+- The rules deploy script refuses a service account whose `project_id` is not the target project.
+- CI fails if `google-services.json` / `GoogleService-Info.plist` belong to the wrong project or app.
 - The Worker also refuses a service account whose `project_id` differs from `FIREBASE_PROJECT_ID`
   (`503 project_mismatch`).
 
@@ -116,8 +122,8 @@ Rules tests: `npm run test:rules`. It starts the Firestore emulator jar directly
 | Path | What |
 |---|---|
 | `capacitor.config.ts` | `SENDERS_ENV=dev\|prod` picks the app id and name; plugin config |
-| `config/dev.env`, `config/prod.env` | Public build config per environment (`VITE_*`, including the Firebase web config). Placeholders `__MISSING_*__` |
-| `.firebaserc`, `firebase.json`, `firestore.rules`, `firestore.indexes.json` | Firebase project aliases (`prod` = senders-aviz, `dev` = placeholder), rules, indexes, emulator ports |
+| `config/dev.env`, `config/prod.env` | Public build config per environment (`VITE_*`: Firebase web config, Google client ids). Complete for both; `__MISSING_*__` would mean "not configured" |
+| `.firebaserc`, `firebase.json`, `firestore.rules`, `firestore.indexes.json` | Firebase project aliases (`prod` = senders-aviz, `dev` = senders-aviz-dev), rules, indexes, emulator ports |
 | `js/firebase.js` | Firebase app/auth/db init (IndexedDB persistence in the app), emulator switch `VITE_FIREBASE_EMULATOR=1` |
 | `js/store.js` | Data layer: Firestore + Worker calls (local-mode fallback) |
 | `js/native/*.js` | Platform helpers, native sign-in (credentials for `signInWithCredential`), push |
@@ -128,7 +134,8 @@ Rules tests: `npm run test:rules`. It starts the Firestore emulator jar directly
 | `scripts/check-env-bundle.mjs` | Fails on secrets in the bundle, on the other environment's values, and (release) on placeholders |
 | `scripts/prepare-native-web.mjs`, `ios-env-xcconfig.mjs`, `android-version.mjs`, `native-assets.mjs` | App build helpers |
 | `migration/` | One-time Supabase → Firebase/R2 script + runbook (`migration/README.md`), old SQL |
-| `ios/App/fastlane`, `ios/App/Gemfile` | TestFlight lane |
+| `ios/App/fastlane`, `ios/App/Gemfile` | TestFlight lane (manual signing, read-only profile; "iOS signing in CI") |
+| `scripts/check-ios-signing-guard.rb` | Fails CI if the Fastfile could create certificates or profiles (copied from Freestyle) |
 
 ## Environments and config
 
@@ -152,16 +159,20 @@ values shaped like `__NAME__` count as unset (`configured()` in `js/firebase.js`
 Never put service-account JSON, private keys (APNs `.p8`), R2 S3 keys, push secrets or signing
 material in `config/*.env`. `check-env-bundle` fails if they reach the bundle.
 
-**Dev project not created yet.** The GitHub secrets `GOOGLE_SERVICES_JSON_DEV` /
-`GOOGLE_SERVICE_INFO_PLIST_DEV` (`google-services.json` / `GoogleService-Info.plist` for the `.dev` apps)
-currently point at **senders-aviz**. Once the dev Firebase project exists, do these together:
+### Native Firebase files (`google-services.json`, `GoogleService-Info.plist`)
 
-- regenerate both files from it;
-- fill `config/dev.env`;
-- set the `dev` alias in `.firebaserc`;
-- set `FIREBASE_PROJECT_ID` in `wrangler.jsonc` `env.dev`.
+Never committed (`.gitignore`). CI writes them from base64 GitHub secrets and deletes the iOS one at the end of the job:
 
-CI compares both files with `config/<env>.env` and warns on a mismatch.
+| File | Secret (prod / dev) | Firebase app | Used for |
+|---|---|---|---|
+| `android/app/google-services.json` | `GOOGLE_SERVICES_JSON_PROD` / `_DEV` | Android app `co.aviz.senders` in senders-aviz / `co.aviz.senders.dev` in senders-aviz-dev | FCM push (the google-services plugin is applied only if the file exists) |
+| `ios/App/App/GoogleService-Info.plist` | `GOOGLE_SERVICE_INFO_PLIST_PROD` / `_DEV` | iOS app `co.aviz.senders` / `co.aviz.senders.dev` | Not read today (push goes through APNs); its presence turns `VITE_PUSH_ENABLED` on |
+
+Freestyle commits neither file either (its `build.gradle` applies the google-services plugin only if the file exists); Senders keeps that "not in git" rule.
+CI checks each decoded file: prod must be `senders-aviz` / `249607581768`, dev `senders-aviz-dev` / `1080770441179` (and equal to
+`config/<env>.env`), with the package / bundle id of the build. Only match / NO MATCH is printed; a mismatch fails the job.
+Without the secret the app is built without push (warning).
+Create a file: `base64 -i google-services.json | gh secret set GOOGLE_SERVICES_JSON_DEV` (same for the others).
 
 ### Local builds
 
@@ -169,7 +180,7 @@ CI compares both files with `config/<env>.env` and warns on a mismatch.
 npm test                               # unit + Worker tests (rules tests skip without the emulator)
 JAVA_HOME=<jdk21> npm run test:rules   # Firestore emulator + rules tests
 npm run build:dev                      # tests + vite build --mode dev
-npm run check-env-bundle -- dev --allow-placeholders
+npm run check-env-bundle -- dev         # strict: secrets, prod values or __MISSING_ placeholders fail
 npm run native:dev                     # build:dev + native-web + Env.xcconfig + cap sync (dev ids)
 npm run native:prod                    # same for prod
 # Android (JDK 21, SDK platform 37): cd android && ./gradlew assembleDebug
@@ -198,12 +209,27 @@ Setup per Firebase project:
 1. Authentication → Sign-in method:
    - Enable Email/Password, Google and Apple.
    - Apple: Services ID + key for the web. Native iOS needs only the bundle ids.
-2. Authentication → Settings → Authorized domains: the site domains and the workers.dev hosts.
+2. Authentication → Settings → Authorized domains (hostnames only, no scheme or port):
+
+   | senders-aviz (prod) | senders-aviz-dev (dev) |
+   |---|---|
+   | `senders.aviz.co.il` | `dev.senders.aviz.co.il` |
+   | `senders-ops.ilay-zloof.workers.dev` (while it serves the site) | `senders-dev.ilay-zloof.workers.dev` |
+   | `localhost` (default entry, keep it) | `localhost` (default entry, keep it) |
+   | `senders-aviz.firebaseapp.com`, `senders-aviz.web.app` (default) | `senders-aviz-dev.firebaseapp.com`, `senders-aviz-dev.web.app` (default) |
+
+   The apps (`capacitor://localhost` on iOS, `https://localhost` on Android) need **nothing extra**: the list holds
+   hostnames, so `localhost` covers both schemes, and native sign-in uses `signInWithCredential`, which does not check
+   authorized domains at all (only popup/redirect sign-in and email action links do). Don't remove `localhost`.
 3. Google Cloud (same project):
    - The Web client is created by Firebase. Its id is `VITE_GOOGLE_WEB_CLIENT_ID`.
    - Create an iOS client per bundle id.
    - Create Android clients (package + SHA-1 of the upload key **and** of the Play app-signing key).
+     **Open:** the Play app-signing SHA-1 is not yet on the Android OAuth clients, so Google sign-in fails on
+     Play-installed builds (debug / upload-key builds work).
 4. Apple Developer: App IDs `co.aviz.senders` and `co.aviz.senders.dev` with Sign in with Apple and Push: done.
+
+Done in both projects: Email/Password, Google and Apple enabled; web + iOS client ids are in `config/<env>.env`.
 
 ## Account deletion (App Store 5.1.1(v), Google Play)
 
@@ -244,6 +270,7 @@ Setup per Firebase project:
   - account approved → user;
   - new reel comment → reel owner.
 - **Manual**: `POST /api/push/send` (admin token or `x-push-secret: PUSH_WEBHOOK_SECRET`).
+- **APNs** is configured in both Firebase projects (Cloud Messaging → Apple app configuration).
 - **APNs needs HTTP/2.** Verify with a TestFlight build before relying on it.
 - `APNS_SANDBOX=true` only for Xcode debug builds.
 - **Android** needs `google-services.json` at build time; CI writes it from the secret.
@@ -306,6 +333,11 @@ Worker is in the Senders account (`account_id` in `wrangler.jsonc`). A route or 
 2. Add a CNAME in the zone pointing to the workers.dev host. This alone does not work for Workers: you need a route in the same account.
 3. Ask Cloudflare for a cross-account custom hostname (SSL for SaaS).
 
+**Dev URL.** Dev is https://dev.senders.aviz.co.il once the Worker moves to the account holding aviz.co.il.
+Until then dev is the dev Worker's workers.dev URL, **https://senders-dev.ilay-zloof.workers.dev** (prod:
+https://senders-ops.ilay-zloof.workers.dev). Both are in the Worker CORS list and must be Firebase authorized
+domains (see "Sign-in").
+
 Until then, set the repo **variables** `APP_ORIGIN_PROD` / `APP_ORIGIN_DEV` to the workers.dev URLs. The native
 CI then builds the apps against them (`VITE_APP_ORIGIN`). Otherwise the app's API calls (account deletion, push
 registration, Maps link resolve) go to a domain that does not serve the Worker yet.
@@ -321,31 +353,63 @@ registration, Maps link resolve) go to a domain that does not serve the Worker y
    - It runs when the repo variable `DEPLOY_FIRESTORE_RULES_PROD` / `_DEV` is `true` and uses the secret
      `FIREBASE_SERVICE_ACCOUNT_PROD` / `_DEV` (the same as Freestyle).
    - Without the secret it only warns.
-   - `deploy-dev.yml` skips everything, with a warning, while `config/dev.env` has placeholders.
+   - `deploy-dev.yml` skips everything, with a warning, if `config/dev.env` has placeholders.
+5. The bundle check is strict on both (no `--allow-placeholders`).
 
 **Store pipelines** (`android-release.yml`, `ios-release.yml`):
 
-- **Triggers**: push to `dev` (dev app) or `main` (prod app), plus manual dispatch.
+- **Triggers, Android**: push to `dev` (dev app) or `main` (prod app), plus manual dispatch.
   - `paths-ignore` skips docs, markdown, `worker.js`, `server/`, `migration/`, the rules/indexes,
     `wrangler.jsonc`, the deploy workflows and the other platform.
+- **Triggers, iOS** (same as Freestyle): every push to `main` (prod); a push to any other branch only when the
+  head commit message contains `[ios]` (dev); manual dispatch with input `env` = `prod` (default) or `dev`, built
+  from the chosen ref. Other pushes skip all jobs (no runner minutes). No `paths-ignore`.
 - **`config` job** (no secrets needed for Firebase): `scripts/firebase-config-status.mjs <env>`.
-  - If `config/<env>.env` still has `__MISSING_` Firebase values → **no build**, with a warning. This is dev today, and it never falls back to prod.
+  - If `config/<env>.env` has `__MISSING_` Firebase values → **no build**, with a warning. It never falls back to prod.
   - No signing secrets → Android debug APK only.
   - No Play service account → no upload.
-  - No ASC key → no macOS job.
-  - No Google client ids → Google button hidden.
+  - Any of `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENT`, `IOS_DIST_CERT_P12_BASE64`, `IOS_DIST_CERT_PASSWORD`
+    missing → warning, no macOS job (the run stays green).
   - No `GOOGLE_SERVICES_JSON_*` / `GOOGLE_SERVICE_INFO_PLIST_*` → `VITE_PUSH_ENABLED=false`.
-- **Firebase file check**: the decoded Firebase app files are compared with `config/<env>.env`
-  (project id + sender id) and the package / bundle id. Only match / NO MATCH is printed.
+- **Firebase file check**: see "Native Firebase files" (fails on the wrong project or app).
+- **Bundle check**: strict `check-env-bundle <env>` in both pipelines.
 - **Android**:
   1. Node 24, JDK 21, SDK 37.
   2. `bundleRelease`.
   3. Upload to the Play **internal** track. The first upload of each package is done by hand.
 - **iOS**:
   1. The ubuntu `web` job builds `native-web`.
-  2. The `macos-26` job uses Xcode **26.6** and runs `ios-env-xcconfig`, `cap sync ios`, then `fastlane beta`.
-  3. The build goes to internal TestFlight.
+  2. The `macos-26` job uses Xcode **26.6** and runs `ios-env-xcconfig`, `cap sync ios`, the signing guard, then `fastlane beta`.
+  3. `upload_to_testflight` with `skip_waiting_for_build_processing` (set `SKIP_WAITING=false` to wait); the
+     Internal group gets it after Apple's processing.
+  4. Build number = max(latest TestFlight build + 1, `GITHUB_RUN_NUMBER`), so it always grows.
 - **Xcode pin**: from April 2027 App Store uploads need the iOS 27 SDK. Bump `runs-on` and the Xcode path then.
+
+## iOS signing in CI (Apple Distribution, read-only)
+
+Same design as Freestyle (fs-ios-signing, commit 5604069). Cloud-managed automatic signing (`xcodebuild -allowProvisioningUpdates` with the API key) made every fresh macOS runner create a new "Apple Development: Created via API" certificate until team 6JUBUYK73K hit Apple's certificate limit and archives failed. Senders shares that team, so its CI signs manually too and can never create a certificate or a profile:
+
+- **Certificate.** One Apple Distribution certificate, created once by a human, is stored as `IOS_DIST_CERT_P12_BASE64` / `IOS_DIST_CERT_PASSWORD`. The lane (`ios/App/fastlane/Fastfile`) imports it into a temporary keychain under `RUNNER_TEMP` with a random password and deletes the keychain and the temp files at the end, even on failure.
+- **Profile.** `get_provisioning_profile` (sigh) with `readonly: true` downloads the existing App Store profile for the build's bundle id. If there is no valid one for that certificate, the lane fails with a message that a human must create it.
+- **Build.** Only the App target (Release) is set to manual signing with `Apple Distribution` and that profile (`update_code_signing_settings`, in the runner's checkout only; the SPM package targets are untouched). `build_app` exports `app-store` with `signingStyle: manual`, without `-allowProvisioningUpdates` and without any App Store Connect auth flags, so Xcode does not contact Apple. The API key is used only by sigh and TestFlight.
+- **Guard.** Before fastlane, `scripts/check-ios-signing-guard.rb` fails the job if the Fastfile contains `-allowProvisioningUpdates`, automatic signing, `cert` / `get_certificates`, `register_devices`, `produce`, or `match` / `sigh` without `readonly: true`.
+- The existing Apple Development certificates are left as they are (not revoked). CI does not use them.
+
+**One-time setup (a human, on any machine with openssl):**
+
+1. Key and CSR: `openssl genrsa -out dist.key 2048` and `openssl req -new -key dist.key -out dist.csr -subj "/emailAddress=<account email>/CN=AVIZ Distribution/C=IL"`.
+2. developer.apple.com > Certificates > + > **Apple Distribution**, upload `dist.csr`, download `distribution.cer`.
+3. `.p12`: `openssl x509 -inform DER -in distribution.cer -out dist.pem`, then `openssl pkcs12 -export -legacy -inkey dist.key -in dist.pem -name "Apple Distribution" -out dist.p12` with a strong password (`-legacy` so macOS `security import` can read it).
+4. Secrets: `base64 -i dist.p12 | gh secret set IOS_DIST_CERT_P12_BASE64 --repo <senders repo>` and `gh secret set IOS_DIST_CERT_PASSWORD --repo <senders repo>`. Then delete `dist.key`, `dist.p12` and `dist.pem` locally, or keep them only in a password manager.
+5. developer.apple.com > Profiles > + > **App Store Connect** (distribution), one for `co.aviz.senders.dev` and one for `co.aviz.senders`, each with this Apple Distribution certificate. Create them again when the certificate is renewed (yearly) or when the App ID's capabilities change.
+
+**Alternative.** fastlane `match` with `readonly: true` and the certificate and profiles in a private git repo (encrypted) does the same job with more moving parts (a repo, a passphrase and a deploy key as extra secrets). It is worth it only when more apps or more machines share the certificate; with two bundle ids, two secrets and two hand-made profiles are simpler.
+
+**Senders specifics.** Freestyle and Senders are in the same team (6JUBUYK73K), so one Apple
+Distribution certificate can serve both: the Senders `IOS_DIST_CERT_*` secrets may hold the same `.p12` as Freestyle's
+(no new certificate needed; the team's certificate limit is the reason to reuse it). The App Store profiles must include the App IDs' capabilities
+(Push Notifications, Sign in with Apple), otherwise the export fails on the entitlements. Until the two secrets
+and both profiles exist, `ios-release.yml` skips the macOS job with a warning.
 
 ## Cloudflare token check
 
@@ -364,49 +428,56 @@ summary. Edit permissions cannot be proven with read-only calls, so the check on
 
 ## Secrets and access
 
-None of these values are in the repo. The Firebase **web** config is public and committed in `config/*.env`.
+None of these values are in the repo. The Firebase **web** config and the Google OAuth client ids are public and
+committed in `config/*.env`.
+
+GitHub secrets that **exist** today (Dec 2026): `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`,
+`ANDROID_STORE_PASSWORD`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENT`, `ASC_KEY_ID`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
+`FIREBASE_SERVICE_ACCOUNT_DEV`, `FIREBASE_SERVICE_ACCOUNT_PROD`, `PLAY_SERVICE_ACCOUNT_JSON`, `VITE_ADMIN_EMAIL`,
+`VITE_SUPABASE_ANON_KEY`, `VITE_SUPABASE_URL`.
 
 | Name | What | Source | Where configured | Status |
 |---|---|---|---|---|
 | `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, `ANDROID_STORE_PASSWORD` | Android upload key + passwords | Upload keystore | GitHub secrets | **Set** |
 | `PLAY_SERVICE_ACCOUNT_JSON` | Play Developer API upload | Play Console → API access | GitHub secret | **Set** |
-| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENT` | App Store Connect API key (base64 `.p8`) | App Store Connect → Keys | GitHub secrets | **Set** |
+| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENT` | App Store Connect API key (base64 `.p8`): read-only profile download + TestFlight | App Store Connect → Keys | GitHub secrets | **Set** |
+| `IOS_DIST_CERT_P12_BASE64`, `IOS_DIST_CERT_PASSWORD` | Apple Distribution certificate + key (`.p12`, base64) and its password | "iOS signing in CI" one-time setup (may be Freestyle's `.p12`, same team) | GitHub secrets | **Missing** → iOS job skipped with a warning |
+| App Store profiles for `co.aviz.senders` / `co.aviz.senders.dev` | Distribution profiles with that certificate | developer.apple.com → Profiles (a human) | Apple | **Not confirmed** (lane fails with a clear message if missing) |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | Worker deploy | Cloudflare | GitHub secrets | **Set** (token also needs R2 bucket binding rights) |
-| `GOOGLE_SERVICES_JSON_PROD` / `_DEV` | base64 `google-services.json` (Android push) | Firebase → Android apps | GitHub secrets | Missing. **`_DEV` must come from the dev project** (today it would be senders-aviz) |
-| `GOOGLE_SERVICE_INFO_PLIST_PROD` / `_DEV` | base64 `GoogleService-Info.plist` (turns iOS push on) | Firebase → iOS apps | GitHub secrets | Missing. Same dev note |
-| `FIREBASE_SERVICE_ACCOUNT_PROD` / `_DEV` | Service-account JSON for the rules deploy | Firebase → Service accounts (roles: Firebase Rules Admin, Cloud Datastore Index Admin) | GitHub secrets | Missing (rules job warns) |
-| `DEPLOY_FIRESTORE_RULES_PROD` / `_DEV` | `true` turns the rules job on | — | GitHub **variables** | Missing (off) |
-| `VITE_GOOGLE_WEB_CLIENT_ID_*`, `VITE_GOOGLE_IOS_CLIENT_ID_*` | Google OAuth client ids (public) | Google Cloud of the Firebase project | GitHub secrets, or commit into `config/<env>.env` | Missing (Google button hidden in the app) |
-| `APP_ORIGIN_PROD`, `APP_ORIGIN_DEV` | API origin for the apps until the domain is live | — | GitHub **variables** | Missing |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | Worker admin access: Firestore, Auth admin, FCM (roles: Cloud Datastore User, Firebase Authentication Admin, Firebase Cloud Messaging API Admin) | Firebase → Service accounts of **the same project** as `FIREBASE_PROJECT_ID` | **Worker secret** (`senders-ops`, `senders-dev`) | Missing → `/api/*` returns 503 `not_configured` |
+| `FIREBASE_SERVICE_ACCOUNT_PROD` / `_DEV` | Raw service-account JSON for the rules deploy, of senders-aviz / senders-aviz-dev (the script refuses another project) | Firebase → Service accounts (roles: Firebase Rules Admin, Cloud Datastore Index Admin) | GitHub secrets | **Set** |
+| `DEPLOY_FIRESTORE_RULES_PROD` / `_DEV` | `true` turns the rules job on (like Freestyle) | — | GitHub **variables** | Off unless set to `true` |
+| `GOOGLE_SERVICES_JSON_PROD` / `_DEV` | base64 `google-services.json` (Android push), from senders-aviz / senders-aviz-dev | Firebase → Android apps | GitHub secrets | **Missing** (apps built without push) |
+| `GOOGLE_SERVICE_INFO_PLIST_PROD` / `_DEV` | base64 `GoogleService-Info.plist` (turns iOS push on), from senders-aviz / senders-aviz-dev | Firebase → iOS apps | GitHub secrets | **Missing** (apps built without push) |
+| `APP_ORIGIN_PROD`, `APP_ORIGIN_DEV` | API origin for the apps until the domain is live (the workers.dev URLs) | — | GitHub **variables** | Not set |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Worker admin access: Firestore, Auth admin, FCM (roles: Cloud Datastore User, Firebase Authentication Admin, Firebase Cloud Messaging API Admin) | Firebase → Service accounts of **the same project** as `FIREBASE_PROJECT_ID` | **Worker secret** (`senders-ops` → senders-aviz, `senders-dev` → senders-aviz-dev) | Missing → `/api/*` returns 503 `not_configured` |
 | `PUSH_WEBHOOK_SECRET` | `x-push-secret` for internal sends | `openssl rand -hex 32` | Worker secret | Missing (optional) |
-| `APNS_KEY_ID` = `MWRK5JWLRC`, `APNS_TEAM_ID` = `6JUBUYK73K`, `APNS_KEY_P8` | Direct APNs | Apple Developer → Keys. **The `.p8` is held by DA** | Worker secrets | Missing (`.p8`) |
-| `FIREBASE_PROJECT_ID` | `senders-aviz` (prod); `""` in `env.dev` until the dev project exists | — | `wrangler.jsonc` vars | Prod set; dev **missing** |
+| `APNS_KEY_ID` = `MWRK5JWLRC`, `APNS_TEAM_ID` = `6JUBUYK73K`, `APNS_KEY_P8` | Direct APNs from the Worker | Apple Developer → Keys. **The `.p8` is held by DA** | Worker secrets | Missing (`.p8`). APNs itself is configured in both Firebase projects |
+| `FIREBASE_PROJECT_ID` | `senders-aviz` (prod), `senders-aviz-dev` (`env.dev`) | — | `wrangler.jsonc` vars | **Set** |
 | `OWNER_EMAILS` | Always-superadmin emails | — | `wrangler.jsonc` vars | Set |
 | `MEDIA` → `senders-media-prod` / `senders-media-dev` | R2 bucket bindings | Cloudflare R2 | `wrangler.jsonc` | **Buckets not created** (`wrangler r2 bucket create …`) |
 | `MEDIA_PUBLIC_BASE`, `ALLOWED_ORIGINS`, `APNS_SANDBOX` | Optional Worker vars | — | `wrangler.jsonc` / dashboard | Optional |
-| `VITE_FIREBASE_*` (dev) | Dev web config | New dev Firebase project | `config/dev.env` (public) | **Missing** (placeholders) |
+| `VITE_FIREBASE_*`, `VITE_GOOGLE_WEB_CLIENT_ID`, `VITE_GOOGLE_IOS_CLIENT_ID` | Public web config + OAuth client ids | Firebase web app / Auth → Google, per project | `config/<env>.env` (committed) | **Set** for prod and dev |
 | `VITE_SUPPORT_EMAIL` | Support email | Ilay | `config/*.env` | Missing |
 | Migration-only: `SUPABASE_DB_URL` (or `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`), `FIREBASE_SERVICE_ACCOUNT_FILE`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | One-time migration | Supabase / Firebase / Cloudflare R2 API token | Local shell of whoever runs `migration/migrate.mjs`; never CI | Missing (delete the R2 token afterwards) |
-| Old `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | No longer read | — | GitHub secrets | Delete after the cutover |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | **Unused** (Supabase is gone) | — | GitHub secrets | Exist; DA can remove them later |
+| `VITE_ADMIN_EMAIL` | **Unused** as a secret (the value is in `config/*.env`) | — | GitHub secret | Exists; can be removed later |
 
 ## Blockers (in order)
 
-1. **Dev Firebase project.** Create it, then fill `config/dev.env`, `.firebaserc` (`dev`), `wrangler.jsonc` `env.dev`
-   `FIREBASE_PROJECT_ID`, and regenerate the dev `google-services.json` / `GoogleService-Info.plist`.
-   Until then dev web/app builds are skipped.
-2. **R2 buckets** `senders-media-prod` and `senders-media-dev` do not exist. The Worker deploy fails
+1. **R2 buckets** `senders-media-prod` and `senders-media-dev` do not exist. The Worker deploy fails
    on the missing binding until they are created.
-3. **Worker secrets** `FIREBASE_SERVICE_ACCOUNT_JSON` (each Worker, matching its project), and the
-   APNs `.p8` (held by DA) for iOS push.
-4. **Firebase Auth providers** on senders-aviz:
-   - Email/Password, Google, and Apple (Services ID + key for the web);
-   - authorized domains;
-   - the password-reset action URL.
-5. **Rules + indexes** deployed to senders-aviz (`DEPLOY_FIRESTORE_RULES_PROD=true` + `FIREBASE_SERVICE_ACCOUNT_PROD`,
-   or `npm run deploy-rules -- --project prod` locally).
-6. **Migration**: `migration/README.md` (dry run, migrate, `auth:import`, verification) during a short write freeze.
-7. Google OAuth client ids (web + iOS per bundle id, Android SHA-1s). Until then the app hides the Google button.
-8. Domain routing (see "Domains") or the `APP_ORIGIN_*` variables. Support email, terms review, 1024 px icon master.
+2. **Worker secrets** `FIREBASE_SERVICE_ACCOUNT_JSON` (each Worker, matching its project: senders-aviz /
+   senders-aviz-dev), and the APNs `.p8` (held by DA) for iOS push.
+3. **iOS signing**: `IOS_DIST_CERT_P12_BASE64` + `IOS_DIST_CERT_PASSWORD` and the two App Store profiles
+   ("iOS signing in CI"). Until then `ios-release.yml` skips the macOS job (warning, not red).
+4. **Google sign-in on Play-installed builds**: the Play app-signing SHA-1 is not on the Android OAuth clients
+   (senders-aviz for `co.aviz.senders`, senders-aviz-dev for `co.aviz.senders.dev`).
+5. **Firebase Auth** in both projects: authorized domains (see "Sign-in"), the Apple Services ID + key for the
+   web, and the password-reset action URL. Providers are enabled.
+6. **Rules + indexes**: set `DEPLOY_FIRESTORE_RULES_PROD` / `_DEV` = `true` (the service-account secrets exist),
+   or `npm run deploy-rules -- --project prod|dev` locally.
+7. **Push files**: `GOOGLE_SERVICES_JSON_*` / `GOOGLE_SERVICE_INFO_PLIST_*` from each project.
+8. **Migration**: `migration/README.md` (dry run, migrate, `auth:import`, verification) during a short write freeze.
+9. Domain routing (see "Domains") or the `APP_ORIGIN_*` variables. Support email, terms review, 1024 px icon master.
 
-**Note:** the account-deletion endpoint can't be checked end to end until blockers 2–4 are done.
+**Note:** the account-deletion endpoint can't be checked end to end until blockers 1, 2 and 5 are done.
