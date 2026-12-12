@@ -1,0 +1,48 @@
+# Deploy firestore.rules + firestore.indexes.json only (no Worker, no hosting).
+# Runs on workflow_dispatch (once this file is on the default branch) or on a push to any branch whose
+# head commit message contains [rules]. Each project is opt-in with its repo variable
+# (DEPLOY_FIRESTORE_RULES_DEV / _PROD == 'true') and uses its own service account secret
+# (FIREBASE_SERVICE_ACCOUNT_DEV / _PROD, raw JSON). The secrets are never printed.
+name: Firestore rules
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "dev, prod or both"
+        default: both
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firestore-rules-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  rules:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[rules]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [dev, prod]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Deploy rules + indexes (${{ matrix.env }})
+        env:
+          TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'both' }}
+          ENABLED: ${{ (matrix.env == 'dev' && vars.DEPLOY_FIRESTORE_RULES_DEV || vars.DEPLOY_FIRESTORE_RULES_PROD) == 'true' }}
+          SA_JSON: ${{ matrix.env == 'dev' && secrets.FIREBASE_SERVICE_ACCOUNT_DEV || secrets.FIREBASE_SERVICE_ACCOUNT_PROD }}
+          ENV_NAME: ${{ matrix.env }}
+        run: |
+          if [ "$TARGET" != both ] && [ "$TARGET" != "$ENV_NAME" ]; then echo "skipped (target=$TARGET)"; exit 0; fi
+          if [ "$ENABLED" != true ]; then echo "::warning title=Rules not deployed::DEPLOY_FIRESTORE_RULES_${ENV_NAME^^} is not 'true'"; exit 0; fi
+          if [ -z "$SA_JSON" ]; then echo "::error title=Rules not deployed::service account secret for $ENV_NAME is not set"; exit 1; fi
+          node scripts/deploy-firestore-rules.mjs --project "$ENV_NAME"
