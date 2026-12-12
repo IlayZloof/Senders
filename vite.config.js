@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { resolve } from 'path';
 import { defineConfig, loadEnv } from 'vite';
 
@@ -59,21 +59,74 @@ function versionJsonPlugin() {
     });
   };
   return {
-      name: 'senders-version-json',
-      configureServer: serve,
-      generateBundle() {
-        this.emitFile({ type: 'asset', fileName: 'version.json', source: body() });
-      },
-    };
-  }
+    name: 'senders-version-json',
+    configureServer: serve,
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: 'version.json', source: body() });
+    },
+  };
+}
 
-  export default defineConfig(({ mode }) => {
-    applyConfigEnv(mode);
-    return {
+/**
+ * Search indexing (docs/native-apps.md "Indexing"): VITE_NOINDEX=true (config/dev.env) keeps the
+ * source's noindex everywhere (robots meta in every page + X-Robots-Tag in public/_headers).
+ * Otherwise (prod) public pages become indexable: the robots meta is removed except on PRIVATE_PAGES,
+ * the X-Robots-Tag block is dropped from _headers, and robots.txt allows crawling.
+ */
+export const PRIVATE_PAGES = ['admin.html', 'users.html', 'login.html', 'waiting.html', 'edit-profile.html', 'add-spot.html'];
+const ROBOTS_META = /^[ \t]*<meta name="robots"[^>]*>[ \t]*\r?\n?/m;
+
+export function isNoindex(env = process.env) {
+  return String(env.VITE_NOINDEX || '') === 'true';
+}
+
+export function robotsMetaHtml(html, { noindex, file }) {
+  if (noindex || PRIVATE_PAGES.includes(String(file || '').split(/[\\/]/).pop())) return html;
+  return html.replace(ROBOTS_META, '');
+}
+
+export function indexableHeaders(text) {
+  return text.replace(/^\/\*\r?\n[ \t]+X-Robots-Tag:[^\n]*\n(\r?\n)?/m, '');
+}
+
+export function robotsTxt(noindex) {
+  // Dev stays crawlable so crawlers can see the noindex (a robots.txt block would hide it).
+  return noindex
+    ? 'User-agent: *\nAllow: /\n'
+    : `User-agent: *\nAllow: /\n${PRIVATE_PAGES.map((p) => `Disallow: /${p.replace(/\.html$/, '')}`).join('\n')}\n`;
+}
+
+function robotsPlugin() {
+  let outDir = '';
+  return {
+    name: 'senders-robots',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, ctx) {
+        return robotsMetaHtml(html, { noindex: isNoindex(), file: ctx.filename });
+      },
+    },
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: 'robots.txt', source: robotsTxt(isNoindex()) });
+    },
+    closeBundle() {
+      const file = resolve(outDir, '_headers');
+      if (isNoindex() || !existsSync(file)) return;
+      writeFileSync(file, indexableHeaders(readFileSync(file, 'utf8')));
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  applyConfigEnv(mode);
+  return {
     define: {
       __APP_VERSION__: JSON.stringify(APP_VERSION),
     },
-    plugins: [versionJsonPlugin()],
+    plugins: [versionJsonPlugin(), robotsPlugin()],
     build: {
       // Older iPhones (iOS 14/15 Safari, incl. the WhatsApp in-app browser) must
       // be able to parse every bundle; one syntax error = blank page.

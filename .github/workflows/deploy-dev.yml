@@ -45,8 +45,9 @@ jobs:
             echo "VITE_ADMIN_EMAIL=$VITE_ADMIN_EMAIL"
           } > .env.local
 
-      - name: Build (vite build)
-        run: npm run build
+      # --mode dev: config/dev.env (VITE_NOINDEX=true keeps the preview out of search engines).
+      - name: Build (vite build --mode dev)
+        run: npm run build:dev
 
       - name: Show version being deployed
         run: cat dist/version.json
