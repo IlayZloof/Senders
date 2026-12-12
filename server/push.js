@@ -2,7 +2,8 @@
  * Push notification endpoints (docs/native-apps.md "Push").
  *
  *   POST /api/push/register   (user token)   { token, platform: 'ios'|'android', kind: 'apns'|'fcm', app_id }
- *        Stores the device's FCM token in push_tokens (iOS APNs tokens are converted to FCM first).
+ *        Stores the device token in push_tokens. iOS APNs tokens: stored raw when direct APNs is configured
+ *        (APNS_* secrets, server/apns.js), otherwise converted to FCM first (legacy IID batchImport).
  *   POST /api/push/send       (active admin token, or header x-push-secret)  { user_id | user_ids, title, body, url }
  *        Manual / internal send.
  *   POST /api/push/webhook    (header x-push-secret = PUSH_WEBHOOK_SECRET)  Supabase Database Webhook payload
@@ -11,10 +12,12 @@
  *                  jump_video_comments INSERT -> the video's owner (not for own comments).
  *
  * Worker secrets: FIREBASE_SERVICE_ACCOUNT_JSON, PUSH_WEBHOOK_SECRET, SUPABASE_URL,
- * SUPABASE_SERVICE_ROLE_KEY. Optional var APNS_SANDBOX=true for Xcode debug builds (TestFlight and
- * the App Store use production APNs). Without the Firebase secret every send is skipped
- * ({ sent: 0, skipped: 'push_not_configured' }), so the triggers can be wired before Firebase exists.
+ * SUPABASE_SERVICE_ROLE_KEY; optional APNS_KEY_ID / APNS_TEAM_ID / APNS_KEY_P8 (direct APNs for iOS).
+ * Optional var APNS_SANDBOX=true for Xcode debug builds (TestFlight and the App Store use production
+ * APNs). Without any push secret every send is skipped ({ sent: 0, skipped: 'push_not_configured' }),
+ * so the triggers can be wired before Firebase exists.
  */
+import { apnsConfig, isApnsToken, sendApns } from './apns.js';
 import { importApnsToken, parseServiceAccount, sendToToken } from './fcm.js';
 import { HttpError, getProfile, isActiveAdmin, requireSupabase, rest, verifyUser } from './supabase.js';
 
@@ -34,7 +37,10 @@ export function hasPushSecret(request, env) {
 }
 
 function serviceAccount(env) {
-  return parseServiceAccount(env?.FIREBASE_SERVICE_ACCOUNT_JSON);
+  const sa = parseServiceAccount(env?.FIREBASE_SERVICE_ACCOUNT_JSON);
+  // wrangler.jsonc var (senders-aviz): the FCM project to send through.
+  if (sa && env?.FIREBASE_PROJECT_ID) sa.project_id = String(env.FIREBASE_PROJECT_ID);
+  return sa;
 }
 
 /** Send to every device of the given users; removes dead tokens. */
@@ -42,14 +48,22 @@ export async function sendToUsers(env, cfg, userIds, notification) {
   const ids = [...new Set((userIds || []).filter(Boolean).map(String))];
   if (!ids.length) return { sent: 0, failed: 0 };
   const sa = serviceAccount(env);
-  if (!sa) return { sent: 0, failed: 0, skipped: 'push_not_configured' };
+  const apns = apnsConfig(env);
+  if (!sa && !apns) return { sent: 0, failed: 0, skipped: 'push_not_configured' };
   const list = ids.map((id) => `"${id.replace(/"/g, '')}"`).join(',');
-  const rows = await rest(cfg, `/rest/v1/push_tokens?select=token,user_id&user_id=in.(${encodeURIComponent(list)})`);
+  const rows = await rest(cfg, `/rest/v1/push_tokens?select=token,user_id,platform,app_id&user_id=in.(${encodeURIComponent(list)})`);
   let sent = 0;
   let failed = 0;
   const dead = [];
   for (const row of rows || []) {
-    const result = await sendToToken(sa, row.token, notification);
+    let result;
+    if (row.platform === 'ios' && isApnsToken(row.token)) {
+      // Raw APNs token (direct APNs path); unknown app id -> prod bundle.
+      const bundleId = APP_IDS.includes(row.app_id) ? row.app_id : APP_IDS[0];
+      result = apns ? await sendApns(apns, { token: row.token, bundleId }, notification) : { ok: false, error: 'apns_not_configured' };
+    } else {
+      result = sa ? await sendToToken(sa, row.token, notification) : { ok: false, error: 'fcm_not_configured' };
+    }
     if (result.ok) sent += 1;
     else {
       failed += 1;
@@ -76,13 +90,19 @@ export async function handlePushRegister(request, env) {
   }
   if (kind === 'apns') {
     const sa = serviceAccount(env);
-    if (!sa) throw new HttpError(503, 'push_not_configured');
+    const apns = apnsConfig(env);
+    if (!sa && !apns) throw new HttpError(503, 'push_not_configured');
     if (!appId) throw new HttpError(400, 'bad_app_id');
     if (!/^[0-9a-fA-F]{32,200}$/.test(token)) throw new HttpError(400, 'bad_apns_token');
-    try {
-      token = await importApnsToken(sa, { apnsToken: token, bundleId: appId, sandbox: env?.APNS_SANDBOX === 'true' });
-    } catch (err) {
-      throw new HttpError(502, 'apns_import_failed', String(err?.message || err));
+    if (apns) {
+      // Direct APNs (preferred when configured): keep the raw device token.
+      token = token.toLowerCase();
+    } else {
+      try {
+        token = await importApnsToken(sa, { apnsToken: token, bundleId: appId, sandbox: env?.APNS_SANDBOX === 'true' });
+      } catch (err) {
+        throw new HttpError(502, 'apns_import_failed', String(err?.message || err));
+      }
     }
   }
   await rest(cfg, '/rest/v1/push_tokens?on_conflict=token', {

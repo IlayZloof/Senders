@@ -2,11 +2,14 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../worker.js';
 import { resetTokenCache, buildMessage } from '../server/fcm.js';
 import { safeUrl } from '../server/push.js';
+import { resetApnsCache, isApnsToken } from '../server/apns.js';
 import { safeTarget, appIdForEnv, pushEnabled } from '../js/native/push.js';
 
 const USER = '22222222-2222-2222-2222-222222222222';
 const OWNER = '33333333-3333-3333-3333-333333333333';
 let SA_JSON = '';
+let APNS_P8_B64 = '';
+let APNS_PUBLIC = null;
 
 beforeAll(async () => {
   const pair = await crypto.subtle.generateKey(
@@ -16,6 +19,11 @@ beforeAll(async () => {
   );
   const der = Buffer.from(await crypto.subtle.exportKey('pkcs8', pair.privateKey)).toString('base64');
   const pem = `-----BEGIN PRIVATE KEY-----\n${der.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n`;
+  const ec = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const ecDer = Buffer.from(await crypto.subtle.exportKey('pkcs8', ec.privateKey)).toString('base64');
+  // Same shape as the ASC_KEY_CONTENT convention: base64 of the .p8 PEM file.
+  APNS_P8_B64 = Buffer.from(`-----BEGIN PRIVATE KEY-----\n${ecDer.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n`).toString('base64');
+  APNS_PUBLIC = ec.publicKey;
   SA_JSON = JSON.stringify({ type: 'service_account', project_id: 'senders-test', client_email: 'fcm@senders-test.iam.gserviceaccount.com', private_key: pem });
 });
 
@@ -38,7 +46,7 @@ function post(path, body, headers = {}) {
   });
 }
 
-function fakeBackend({ tokens = [{ token: 'fcm-token-aaaaaaaaaaaaaaaaaaaa', user_id: OWNER }], deadTokens = [], admin = false } = {}) {
+function fakeBackend({ tokens = [{ token: 'fcm-token-aaaaaaaaaaaaaaaaaaaa', user_id: OWNER }], deadTokens = [], admin = false, deadApns = [] } = {}) {
   const calls = [];
   const fetchMock = vi.fn(async (url, init = {}) => {
     const u = String(url);
@@ -53,6 +61,10 @@ function fakeBackend({ tokens = [{ token: 'fcm-token-aaaaaaaaaaaaaaaaaaaa', user
     if (u.includes('/rest/v1/push_tokens') && (init.method || 'GET') === 'GET') return Response.json(tokens);
     if (u.includes('/rest/v1/push_tokens')) return new Response(null, { status: 201 });
     if (u.includes('/rest/v1/jump_videos')) return Response.json([{ user_id: OWNER }]);
+    if (u.startsWith('https://api.push.apple.com/3/device/') || u.startsWith('https://api.sandbox.push.apple.com/3/device/')) {
+      if (deadApns.some((t) => u.endsWith(t))) return Response.json({ reason: 'Unregistered' }, { status: 410 });
+      return new Response(null, { status: 200 });
+    }
     if (u.includes('fcm.googleapis.com/v1/projects/senders-test/messages:send')) {
       if (deadTokens.includes(body.message.token)) {
         return Response.json({ error: { status: 'NOT_FOUND', details: [{ errorCode: 'UNREGISTERED' }] } }, { status: 404 });
@@ -67,6 +79,7 @@ function fakeBackend({ tokens = [{ token: 'fcm-token-aaaaaaaaaaaaaaaaaaaa', user
 afterEach(() => {
   vi.unstubAllGlobals();
   resetTokenCache();
+  resetApnsCache();
 });
 
 describe('push register', () => {
@@ -154,6 +167,70 @@ describe('push webhook', () => {
     const acct = { type: 'UPDATE', table: 'profiles', record: { id: OWNER, status: 'active' }, old_record: { status: 'disabled' } };
     const res = await worker.fetch(post('/api/push/webhook', acct, { 'x-push-secret': 'hook-secret-123' }), env({ FIREBASE_SERVICE_ACCOUNT_JSON: '' }));
     expect(await res.json()).toMatchObject({ sent: 0, skipped: 'push_not_configured' });
+  });
+});
+
+describe('direct APNs (APNS_* secrets set)', () => {
+  const apnsEnv = (extra = {}) => env({ APNS_KEY_ID: 'KEY1234567', APNS_TEAM_ID: '6JUBUYK73K', APNS_KEY_P8: APNS_P8_B64, ...extra });
+  const IOS = 'cd'.repeat(32);
+
+  it('register keeps the raw iOS token (no IID import), even without Firebase', async () => {
+    const { fetchMock, calls } = fakeBackend();
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await worker.fetch(post('/api/push/register', { token: IOS.toUpperCase(), platform: 'ios', kind: 'apns', app_id: 'co.aviz.senders.dev' }, { authorization: 'Bearer user' }), apnsEnv({ FIREBASE_SERVICE_ACCOUNT_JSON: '' }));
+    expect(res.status).toBe(200);
+    expect(calls.some((c) => c.url.includes('batchImport'))).toBe(false);
+    expect(calls.find((c) => c.url.includes('on_conflict=token')).body).toMatchObject({ token: IOS, platform: 'ios', app_id: 'co.aviz.senders.dev' });
+  });
+
+  it('sends iOS rows via APNs with an ES256 provider token, Android via FCM, removes 410 tokens', async () => {
+    const dead = 'ee'.repeat(32);
+    const tokens = [
+      { token: IOS, user_id: OWNER, platform: 'ios', app_id: 'co.aviz.senders.dev' },
+      { token: dead, user_id: OWNER, platform: 'ios', app_id: 'co.aviz.senders' },
+      { token: 'fcm-token-aaaaaaaaaaaaaaaaaaaa', user_id: OWNER, platform: 'android', app_id: 'co.aviz.senders' },
+    ];
+    const { fetchMock, calls } = fakeBackend({ tokens, deadApns: [dead] });
+    vi.stubGlobal('fetch', fetchMock);
+    const payload = { type: 'INSERT', table: 'jump_video_comments', record: { video_id: 'v1', user_id: USER, display_name: 'Dana', text: 'wow' } };
+    const res = await worker.fetch(post('/api/push/webhook', payload, { 'x-push-secret': 'hook-secret-123' }), apnsEnv());
+    expect(await res.json()).toEqual({ sent: 2, failed: 1, removed: 1 });
+    const apnsCalls = calls.filter((c) => c.url.includes('push.apple.com'));
+    expect(apnsCalls).toHaveLength(2);
+    const live = apnsCalls.find((c) => c.url.endsWith(IOS));
+    expect(live.headers['apns-topic']).toBe('co.aviz.senders.dev');
+    expect(live.headers['apns-push-type']).toBe('alert');
+    expect(live.body).toMatchObject({ aps: { alert: { title: expect.stringContaining('Dana'), body: 'wow' } }, url: '/reels.html?v=v1' });
+    const jwt = live.headers.authorization.replace(/^bearer /, '');
+    const [h, c, sig] = jwt.split('.');
+    expect(JSON.parse(Buffer.from(h, 'base64url').toString())).toEqual({ alg: 'ES256', kid: 'KEY1234567' });
+    expect(JSON.parse(Buffer.from(c, 'base64url').toString()).iss).toBe('6JUBUYK73K');
+    const valid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, APNS_PUBLIC, Buffer.from(sig, 'base64url'), new TextEncoder().encode(`${h}.${c}`));
+    expect(valid).toBe(true);
+    expect(calls.filter((x) => x.url.includes('messages:send'))).toHaveLength(1);
+    expect(calls.some((x) => x.method === 'DELETE' && x.url.includes(dead))).toBe(true);
+  });
+
+  it('uses the sandbox host with APNS_SANDBOX=true; partial APNS_* config = off', async () => {
+    const { fetchMock, calls } = fakeBackend({ tokens: [{ token: IOS, user_id: OWNER, platform: 'ios', app_id: 'co.aviz.senders' }] });
+    vi.stubGlobal('fetch', fetchMock);
+    const acct = { type: 'UPDATE', table: 'profiles', record: { id: OWNER, status: 'active' }, old_record: { status: 'disabled' } };
+    await worker.fetch(post('/api/push/webhook', acct, { 'x-push-secret': 'hook-secret-123' }), apnsEnv({ APNS_SANDBOX: 'true' }));
+    expect(calls.some((c) => c.url.startsWith('https://api.sandbox.push.apple.com/3/device/'))).toBe(true);
+    const partial = await worker.fetch(post('/api/push/webhook', acct, { 'x-push-secret': 'hook-secret-123' }), env({ FIREBASE_SERVICE_ACCOUNT_JSON: '', APNS_KEY_ID: 'K', APNS_TEAM_ID: 'T' }));
+    expect(await partial.json()).toMatchObject({ skipped: 'push_not_configured' });
+    expect(isApnsToken(IOS)).toBe(true);
+    expect(isApnsToken('abc:APA91b-xyz')).toBe(false);
+  });
+});
+
+describe('FCM project', () => {
+  it('sends through FIREBASE_PROJECT_ID (wrangler var) when set', async () => {
+    const { fetchMock, calls } = fakeBackend();
+    vi.stubGlobal('fetch', fetchMock);
+    const acct = { type: 'UPDATE', table: 'profiles', record: { id: OWNER, status: 'active' }, old_record: { status: 'disabled' } };
+    await worker.fetch(post('/api/push/webhook', acct, { 'x-push-secret': 'hook-secret-123' }), env({ FIREBASE_PROJECT_ID: 'senders-aviz' }));
+    expect(calls.some((c) => c.url === 'https://fcm.googleapis.com/v1/projects/senders-aviz/messages:send')).toBe(true);
   });
 });
 

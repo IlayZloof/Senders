@@ -10,6 +10,12 @@
   // (senders-dev: { "pattern": "dev.senders.aviz.co.il", "custom_domain": true } via --name senders-dev / env)
   "compatibility_date": "2026-09-19",
   "main": "worker.js",
+  // Public identifiers only (secrets: `wrangler secret put`, docs/native-apps.md "Push").
+  // Firebase project for FCM (project number / sender id 249607581768): FCM sends go to this project
+  // even if FIREBASE_SERVICE_ACCOUNT_JSON comes from another GCP project with FCM rights on it.
+  "vars": {
+    "FIREBASE_PROJECT_ID": "senders-aviz"
+  },
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1
