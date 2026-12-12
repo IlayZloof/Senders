@@ -5,9 +5,24 @@ import {
   isAllowedMapHost,
   parseMapLink,
 } from './js/map-link.js';
-import { HttpError } from './server/supabase.js';
-import { handleAccountDelete } from './server/account.js';
-import { handlePushRegister, handlePushSend, handlePushWebhook } from './server/push.js';
+import { HttpError } from './server/http.js';
+import { handleAccountBootstrap, handleAccountDelete } from './server/account.js';
+import { handleSpotModerate, handleUserDelete, handleUserRole, handleUserStatus } from './server/admin.js';
+import { handleMediaDiscard, handleMediaUpload, serveMedia } from './server/media.js';
+import { handlePushRegister, handlePushSend } from './server/push.js';
+import { handleReelComment, handleReelDelete, handleReelPublish } from './server/reels.js';
+import { serviceAccount } from './server/context.js';
+
+/** GET /api/health: is this Worker wired (service account on the right project, R2 bound)? No secrets. */
+export function handleHealth(request, env) {
+  const sa = serviceAccount(env);
+  const project = String(env?.FIREBASE_PROJECT_ID || '').trim();
+  return {
+    backend: Boolean(sa && project && project === sa.project_id),
+    media: Boolean(env?.MEDIA),
+    project: project || sa?.project_id || null,
+  };
+}
 
 const MAX_REDIRECTS = 5;
 const MAX_URL_LEN = 2048;
@@ -58,7 +73,7 @@ export function corsHeaders(request, env, { strict = false } = {}) {
   const origin = request?.headers?.get?.('Origin') || '';
   const allowed = origin && allowedOrigins(env).has(origin);
   const headers = {
-    'access-control-allow-methods': 'POST, OPTIONS',
+    'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
     'access-control-allow-headers': 'content-type, authorization, x-push-secret',
     'access-control-max-age': '86400',
   };
@@ -354,14 +369,24 @@ function isMapsResolvePath(pathname) {
 }
 
 /**
- * Authenticated JSON endpoints (Supabase access token in Authorization). Strict CORS: only the
- * allowed origins (incl. the Capacitor apps) get CORS headers. docs/native-apps.md
+ * Authenticated JSON endpoints (Firebase ID token in Authorization: Bearer). Strict CORS: only the
+ * allowed origins (incl. the Capacitor apps) get CORS headers. docs/native-apps.md "Worker API".
  */
 export const API_ROUTES = {
+  '/api/health': handleHealth,
+  '/api/account/bootstrap': handleAccountBootstrap,
   '/api/account/delete': handleAccountDelete,
+  '/api/media/upload': handleMediaUpload,
+  '/api/media/discard': handleMediaDiscard,
+  '/api/reels/publish': handleReelPublish,
+  '/api/reels/delete': handleReelDelete,
+  '/api/reels/comment': handleReelComment,
+  '/api/admin/users/status': handleUserStatus,
+  '/api/admin/users/role': handleUserRole,
+  '/api/admin/users/delete': handleUserDelete,
+  '/api/admin/spots/moderate': handleSpotModerate,
   '/api/push/register': handlePushRegister,
   '/api/push/send': handlePushSend,
-  '/api/push/webhook': handlePushWebhook,
 };
 
 export async function handleApi(request, env, handler, ctx) {
@@ -391,6 +416,9 @@ export default {
     const route = API_ROUTES[url.pathname];
     if (route) {
       return handleApi(request, env, route, ctx);
+    }
+    if (url.pathname.startsWith('/media/')) {
+      return serveMedia(request, env);
     }
     return env.ASSETS.fetch(request);
   },

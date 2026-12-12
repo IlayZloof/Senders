@@ -8,7 +8,16 @@
  *    the Firebase project.
  */
 
-const SCOPES = 'https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/cloud-platform';
+/**
+ * One OAuth token for everything the Worker does with the service account: FCM, Firestore (datastore),
+ * Firebase Auth admin (identitytoolkit: delete user, lookup) and cloud-platform.
+ */
+const SCOPES = [
+  'https://www.googleapis.com/auth/firebase.messaging',
+  'https://www.googleapis.com/auth/datastore',
+  'https://www.googleapis.com/auth/identitytoolkit',
+  'https://www.googleapis.com/auth/cloud-platform',
+].join(' ');
 
 export function parseServiceAccount(raw) {
   if (!String(raw || '').trim()) return null;
@@ -65,7 +74,7 @@ export async function accessToken(sa) {
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body,
   });
-  if (!res.ok) throw new Error(`fcm_token_exchange_${res.status}`);
+  if (!res.ok) throw new Error(`token_exchange_${res.status}`);
   const data = await res.json();
   cached = { email: sa.client_email, token: data.access_token, exp: now + Number(data.expires_in || 3600) };
   return data.access_token;

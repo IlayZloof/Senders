@@ -7,15 +7,21 @@
   // works from the zone's account, so it stays disabled until the Worker moves there (or the zone is
   // shared). Until then the workers.dev URLs keep working. Example once possible:
   // "routes": [{ "pattern": "senders.aviz.co.il", "custom_domain": true }],
-  // (senders-dev: { "pattern": "dev.senders.aviz.co.il", "custom_domain": true } via --name senders-dev / env)
   "compatibility_date": "2026-09-19",
   "main": "worker.js",
-  // Public identifiers only (secrets: `wrangler secret put`, docs/native-apps.md "Push").
-  // Firebase project for FCM (project number / sender id 249607581768): FCM sends go to this project
-  // even if FIREBASE_SERVICE_ACCOUNT_JSON comes from another GCP project with FCM rights on it.
+  // PROD (top level, Worker senders-ops). Public identifiers only; secrets via `wrangler secret put`
+  // (docs/native-apps.md "Worker secrets"): FIREBASE_SERVICE_ACCOUNT_JSON, PUSH_WEBHOOK_SECRET,
+  // APNS_KEY_ID, APNS_TEAM_ID, APNS_KEY_P8.
   "vars": {
-    "FIREBASE_PROJECT_ID": "senders-aviz"
+    // Firebase project of this environment: ID tokens are verified against it and it must equal the
+    // service account's project_id (otherwise every API answers 503 project_mismatch).
+    "FIREBASE_PROJECT_ID": "senders-aviz",
+    // Verified emails that are always active admins (superadmin). Comma separated.
+    "OWNER_EMAILS": "ilay.zloof@gmail.com"
   },
+  // Reels videos + avatars (docs/native-apps.md "Media (R2)"). The bucket must exist before deploying:
+  //   npx wrangler r2 bucket create senders-media-prod
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "senders-media-prod" }],
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1
@@ -23,6 +29,19 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/media/*"]
+  },
+  "env": {
+    // DEV: `wrangler deploy --env dev` -> Worker senders-dev. Own Firebase project and bucket; never prod's.
+    "dev": {
+      "name": "senders-dev",
+      "vars": {
+        // Empty until the dev Firebase project exists: every authenticated API answers 503 (no prod fallback).
+        "FIREBASE_PROJECT_ID": "",
+        "OWNER_EMAILS": "ilay.zloof@gmail.com"
+      },
+      //   npx wrangler r2 bucket create senders-media-dev
+      "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "senders-media-dev" }]
+    }
   }
 }

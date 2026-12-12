@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../worker.js';
 import { resetTokenCache, buildMessage } from '../server/fcm.js';
-import { safeUrl } from '../server/push.js';
+import { safeUrl, tokenDocId } from '../server/push.js';
+import { PROJECT, fakeGoogle, idToken, testKeys } from './helpers/fake-google.js';
 import { resetApnsCache, isApnsToken } from '../server/apns.js';
 import { safeTarget, appIdForEnv, pushEnabled } from '../js/native/push.js';
 
@@ -24,14 +25,14 @@ beforeAll(async () => {
   // Same shape as the ASC_KEY_CONTENT convention: base64 of the .p8 PEM file.
   APNS_P8_B64 = Buffer.from(`-----BEGIN PRIVATE KEY-----\n${ecDer.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n`).toString('base64');
   APNS_PUBLIC = ec.publicKey;
-  SA_JSON = JSON.stringify({ type: 'service_account', project_id: 'senders-test', client_email: 'fcm@senders-test.iam.gserviceaccount.com', private_key: pem });
+  void pem;
+  SA_JSON = (await testKeys()).saJson;
 });
 
 function env(extra = {}) {
   return {
-    SUPABASE_URL: 'https://ref.supabase.co',
-    SUPABASE_SERVICE_ROLE_KEY: 'svc',
     FIREBASE_SERVICE_ACCOUNT_JSON: SA_JSON,
+    FIREBASE_PROJECT_ID: PROJECT,
     PUSH_WEBHOOK_SECRET: 'hook-secret-123',
     ASSETS: { fetch: () => new Response('asset') },
     ...extra,
@@ -46,35 +47,28 @@ function post(path, body, headers = {}) {
   });
 }
 
-function fakeBackend({ tokens = [{ token: 'fcm-token-aaaaaaaaaaaaaaaaaaaa', user_id: OWNER }], deadTokens = [], admin = false, deadApns = [] } = {}) {
-  const calls = [];
-  const fetchMock = vi.fn(async (url, init = {}) => {
-    const u = String(url);
-    const body = init.body && typeof init.body === 'string' && init.body.startsWith('{') ? JSON.parse(init.body) : init.body;
-    calls.push({ url: u, method: init.method || 'GET', body, headers: init.headers || {} });
-    if (u.endsWith('/auth/v1/user')) return Response.json({ id: USER });
-    if (u.includes('/rest/v1/profiles')) return Response.json([{ id: USER, is_admin: admin, status: 'active' }]);
-    if (u.startsWith('https://oauth2.googleapis.com/token')) return Response.json({ access_token: 'ya29.test', expires_in: 3600 });
-    if (u.startsWith('https://iid.googleapis.com/iid/v1:batchImport')) {
-      return Response.json({ results: [{ apns_token: body.apns_tokens[0], status: 'OK', registration_token: 'fcm-from-apns-bbbbbbbbbbbbbbbb' }] });
-    }
-    if (u.includes('/rest/v1/push_tokens') && (init.method || 'GET') === 'GET') return Response.json(tokens);
-    if (u.includes('/rest/v1/push_tokens')) return new Response(null, { status: 201 });
-    if (u.includes('/rest/v1/jump_videos')) return Response.json([{ user_id: OWNER }]);
-    if (u.startsWith('https://api.push.apple.com/3/device/') || u.startsWith('https://api.sandbox.push.apple.com/3/device/')) {
-      if (deadApns.some((t) => u.endsWith(t))) return Response.json({ reason: 'Unregistered' }, { status: 410 });
-      return new Response(null, { status: 200 });
-    }
-    if (u.includes('fcm.googleapis.com/v1/projects/senders-test/messages:send')) {
-      if (deadTokens.includes(body.message.token)) {
-        return Response.json({ error: { status: 'NOT_FOUND', details: [{ errorCode: 'UNREGISTERED' }] } }, { status: 404 });
-      }
-      return Response.json({ name: 'projects/senders-test/messages/1' });
-    }
-    return new Response('nope', { status: 404 });
+const tokenDocs = (tokens) => Object.fromEntries(tokens.map((t, i) => [`push_tokens/h${i}`, { platform: 'android', app_id: 'co.aviz.senders', ...t }]));
+
+function backend({ tokens = [{ token: 'fcm-token-aaaaaaaaaaaaaaaaaaaa', user_id: OWNER }], deadTokens = [], admin = false, deadApns = [] } = {}) {
+  return fakeGoogle({
+    docs: {
+      [`profiles/${USER}`]: { id: USER, status: 'active', is_admin: admin },
+      ...(admin ? { [`profiles/${USER}/private/authority`]: { role: 'admin' } } : {}),
+      ...tokenDocs(tokens),
+    },
+    deadFcm: deadTokens,
+    deadApns,
   });
-  return { calls, fetchMock };
 }
+
+async function send(g, path, body, headers, e = env()) {
+  vi.stubGlobal('fetch', g.fetchMock);
+  return worker.fetch(post(path, body, headers), e);
+}
+
+const auth = async () => ({ authorization: `Bearer ${await idToken(USER)}` });
+const secret = { 'x-push-secret': 'hook-secret-123' };
+const note = { user_id: OWNER, title: 'T', body: 'B', url: '/reels.html?v=v1' };
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -83,90 +77,59 @@ afterEach(() => {
 });
 
 describe('push register', () => {
-  it('stores an Android FCM token for the token owner', async () => {
-    const { fetchMock, calls } = fakeBackend();
-    vi.stubGlobal('fetch', fetchMock);
-    const res = await worker.fetch(post('/api/push/register', { token: 'f'.repeat(40), platform: 'android', kind: 'fcm', app_id: 'co.aviz.senders.dev' }, { authorization: 'Bearer user' }), env());
+  it('stores an Android FCM token for the token owner (doc id = sha256 of the token)', async () => {
+    const g = backend();
+    const res = await send(g, '/api/push/register', { token: 'f'.repeat(40), platform: 'android', kind: 'fcm', app_id: 'co.aviz.senders.dev' }, await auth());
     expect(res.status).toBe(200);
-    const upsert = calls.find((c) => c.url.includes('/rest/v1/push_tokens?on_conflict=token'));
-    expect(upsert.body).toMatchObject({ token: 'f'.repeat(40), user_id: USER, platform: 'android', app_id: 'co.aviz.senders.dev' });
+    expect(g.read(`push_tokens/${await tokenDocId('f'.repeat(40))}`)).toMatchObject({ token: 'f'.repeat(40), user_id: USER, platform: 'android', app_id: 'co.aviz.senders.dev' });
   });
 
   it('converts an iOS APNs token to an FCM token first', async () => {
-    const { fetchMock, calls } = fakeBackend();
-    vi.stubGlobal('fetch', fetchMock);
+    const g = backend();
     const apns = 'ab'.repeat(32);
-    const res = await worker.fetch(post('/api/push/register', { token: apns, platform: 'ios', kind: 'apns', app_id: 'co.aviz.senders' }, { authorization: 'Bearer user' }), env());
+    const res = await send(g, '/api/push/register', { token: apns, platform: 'ios', kind: 'apns', app_id: 'co.aviz.senders' }, await auth());
     expect(res.status).toBe(200);
-    const iid = calls.find((c) => c.url.includes('batchImport'));
+    const iid = g.calls.find((c) => c.url.includes('batchImport'));
     expect(iid.body).toEqual({ application: 'co.aviz.senders', sandbox: false, apns_tokens: [apns] });
     expect(iid.headers.access_token_auth).toBe('true');
-    const upsert = calls.find((c) => c.url.includes('on_conflict=token'));
-    expect(upsert.body.token).toBe('fcm-from-apns-bbbbbbbbbbbbbbbb');
-    // the OAuth assertion is a signed RS256 JWT for the service account
-    const tokenCall = calls.find((c) => c.url.startsWith('https://oauth2.googleapis.com/token'));
+    expect(g.read(`push_tokens/${await tokenDocId('fcm-from-apns-bbbbbbbbbbbbbbbb')}`).token).toBe('fcm-from-apns-bbbbbbbbbbbbbbbb');
+    // the OAuth assertion is a signed RS256 JWT for the service account, with FCM + Firestore scopes
+    const tokenCall = g.calls.find((c) => c.url.startsWith('https://oauth2.googleapis.com/token'));
     const assertion = new URLSearchParams(String(tokenCall.body)).get('assertion');
     const claims = JSON.parse(Buffer.from(assertion.split('.')[1], 'base64url').toString());
-    expect(claims.iss).toBe('fcm@senders-test.iam.gserviceaccount.com');
+    expect(claims.iss).toBe(`worker@${PROJECT}.iam.gserviceaccount.com`);
     expect(claims.scope).toContain('firebase.messaging');
+    expect(claims.scope).toContain('datastore');
   });
 
-  it('rejects bad input and missing push config', async () => {
-    const { fetchMock } = fakeBackend();
-    vi.stubGlobal('fetch', fetchMock);
-    const bad = await worker.fetch(post('/api/push/register', { token: 'x', platform: 'android', kind: 'fcm' }, { authorization: 'Bearer user' }), env());
-    expect(bad.status).toBe(400);
-    const noFirebase = await worker.fetch(post('/api/push/register', { token: 'ab'.repeat(32), platform: 'ios', kind: 'apns', app_id: 'co.aviz.senders' }, { authorization: 'Bearer user' }), env({ FIREBASE_SERVICE_ACCOUNT_JSON: '' }));
+  it('rejects bad input, no token, and a Worker without the service account', async () => {
+    const g = backend();
+    expect((await send(g, '/api/push/register', { token: 'x', platform: 'android', kind: 'fcm' }, await auth())).status).toBe(400);
+    expect((await send(g, '/api/push/register', { token: 'f'.repeat(40), platform: 'android', kind: 'fcm' }, {})).status).toBe(401);
+    const noFirebase = await send(g, '/api/push/register', { token: 'ab'.repeat(32), platform: 'ios', kind: 'apns', app_id: 'co.aviz.senders' }, await auth(), env({ FIREBASE_SERVICE_ACCOUNT_JSON: '' }));
     expect(noFirebase.status).toBe(503);
   });
 });
 
-describe('push webhook', () => {
-  it('requires the shared secret', async () => {
-    const { fetchMock } = fakeBackend();
-    vi.stubGlobal('fetch', fetchMock);
-    const res = await worker.fetch(post('/api/push/webhook', { type: 'INSERT' }, { 'x-push-secret': 'wrong-secret-xxx' }), env());
-    expect(res.status).toBe(401);
+describe('push send (internal secret)', () => {
+  it('requires the shared secret or an admin', async () => {
+    const g = backend();
+    expect((await send(g, '/api/push/send', note, { 'x-push-secret': 'wrong-secret-xxx' })).status).toBe(401);
   });
 
-  it('new comment -> the video owner, dead tokens removed', async () => {
-    const { fetchMock, calls } = fakeBackend({ tokens: [{ token: 'live-token-aaaaaaaaaaaaaaaa', user_id: OWNER }, { token: 'dead-token-aaaaaaaaaaaaaaaa', user_id: OWNER }], deadTokens: ['dead-token-aaaaaaaaaaaaaaaa'] });
-    vi.stubGlobal('fetch', fetchMock);
-    const payload = { type: 'INSERT', table: 'jump_video_comments', record: { video_id: 'v1', user_id: USER, display_name: 'Dana', text: 'wow' } };
-    const res = await worker.fetch(post('/api/push/webhook', payload, { 'x-push-secret': 'hook-secret-123' }), env());
+  it('sends to the user, dead tokens removed', async () => {
+    const g = backend({ tokens: [{ token: 'live-token-aaaaaaaaaaaaaaaa', user_id: OWNER }, { token: 'dead-token-aaaaaaaaaaaaaaaa', user_id: OWNER }], deadTokens: ['dead-token-aaaaaaaaaaaaaaaa'] });
+    const res = await send(g, '/api/push/send', note, secret);
     expect(await res.json()).toEqual({ sent: 1, failed: 1, removed: 1 });
-    const send = calls.find((c) => c.url.includes('messages:send'));
-    expect(send.body.message.data.url).toBe('/reels.html?v=v1');
-    expect(calls.some((c) => c.method === 'DELETE' && c.url.includes('dead-token'))).toBe(true);
+    const sent = g.calls.find((c) => c.url.includes('messages:send'));
+    expect(sent.url).toBe(`https://fcm.googleapis.com/v1/projects/${PROJECT}/messages:send`);
+    expect(sent.body.message.data.url).toBe('/reels.html?v=v1');
+    expect(g.paths().filter((p) => p.startsWith('push_tokens/'))).toHaveLength(1);
   });
 
-  it('own comment, unrelated updates -> nothing', async () => {
-    const { fetchMock } = fakeBackend();
-    vi.stubGlobal('fetch', fetchMock);
-    const own = { type: 'INSERT', table: 'jump_video_comments', record: { video_id: 'v1', user_id: OWNER, text: 'me' } };
-    expect(await (await worker.fetch(post('/api/push/webhook', own, { 'x-push-secret': 'hook-secret-123' }), env())).json()).toEqual({ sent: 0, ignored: true });
-    const same = { type: 'UPDATE', table: 'spots', record: { id: 's', status: 'approved', created_by: OWNER }, old_record: { status: 'approved' } };
-    expect(await (await worker.fetch(post('/api/push/webhook', same, { 'x-push-secret': 'hook-secret-123' }), env())).json()).toEqual({ sent: 0, ignored: true });
-  });
-
-  it('spot approved and account approved notify the right person', async () => {
-    const { fetchMock, calls } = fakeBackend();
-    vi.stubGlobal('fetch', fetchMock);
-    const spot = { type: 'UPDATE', table: 'spots', record: { id: 's1', name: 'Ein', status: 'approved', created_by: OWNER }, old_record: { status: 'pending' } };
-    await worker.fetch(post('/api/push/webhook', spot, { 'x-push-secret': 'hook-secret-123' }), env());
-    const acct = { type: 'UPDATE', table: 'profiles', record: { id: OWNER, status: 'active' }, old_record: { status: 'disabled' } };
-    await worker.fetch(post('/api/push/webhook', acct, { 'x-push-secret': 'hook-secret-123' }), env());
-    const lookups = calls.filter((c) => c.url.includes('/rest/v1/push_tokens?select'));
-    expect(lookups).toHaveLength(2);
-    lookups.forEach((c) => expect(decodeURIComponent(c.url)).toContain(OWNER));
-  });
-
-  it('skips cleanly while Firebase is not configured', async () => {
-    const { fetchMock } = fakeBackend();
-    vi.stubGlobal('fetch', fetchMock);
-    const acct = { type: 'UPDATE', table: 'profiles', record: { id: OWNER, status: 'active' }, old_record: { status: 'disabled' } };
-    const res = await worker.fetch(post('/api/push/webhook', acct, { 'x-push-secret': 'hook-secret-123' }), env({ FIREBASE_SERVICE_ACCOUNT_JSON: '' }));
-    expect(await res.json()).toMatchObject({ sent: 0, skipped: 'push_not_configured' });
+  it('nobody to notify -> nothing sent', async () => {
+    const g = backend({ tokens: [] });
+    expect(await (await send(g, '/api/push/send', note, secret)).json()).toEqual({ sent: 0, failed: 0, removed: 0 });
   });
 });
 
@@ -174,13 +137,12 @@ describe('direct APNs (APNS_* secrets set)', () => {
   const apnsEnv = (extra = {}) => env({ APNS_KEY_ID: 'KEY1234567', APNS_TEAM_ID: '6JUBUYK73K', APNS_KEY_P8: APNS_P8_B64, ...extra });
   const IOS = 'cd'.repeat(32);
 
-  it('register keeps the raw iOS token (no IID import), even without Firebase', async () => {
-    const { fetchMock, calls } = fakeBackend();
-    vi.stubGlobal('fetch', fetchMock);
-    const res = await worker.fetch(post('/api/push/register', { token: IOS.toUpperCase(), platform: 'ios', kind: 'apns', app_id: 'co.aviz.senders.dev' }, { authorization: 'Bearer user' }), apnsEnv({ FIREBASE_SERVICE_ACCOUNT_JSON: '' }));
+  it('register keeps the raw iOS token (no IID import)', async () => {
+    const g = backend();
+    const res = await send(g, '/api/push/register', { token: IOS.toUpperCase(), platform: 'ios', kind: 'apns', app_id: 'co.aviz.senders.dev' }, await auth(), apnsEnv());
     expect(res.status).toBe(200);
-    expect(calls.some((c) => c.url.includes('batchImport'))).toBe(false);
-    expect(calls.find((c) => c.url.includes('on_conflict=token')).body).toMatchObject({ token: IOS, platform: 'ios', app_id: 'co.aviz.senders.dev' });
+    expect(g.calls.some((c) => c.url.includes('batchImport'))).toBe(false);
+    expect(g.read(`push_tokens/${await tokenDocId(IOS)}`)).toMatchObject({ token: IOS, platform: 'ios', app_id: 'co.aviz.senders.dev' });
   });
 
   it('sends iOS rows via APNs with an ES256 provider token, Android via FCM, removes 410 tokens', async () => {
@@ -190,12 +152,10 @@ describe('direct APNs (APNS_* secrets set)', () => {
       { token: dead, user_id: OWNER, platform: 'ios', app_id: 'co.aviz.senders' },
       { token: 'fcm-token-aaaaaaaaaaaaaaaaaaaa', user_id: OWNER, platform: 'android', app_id: 'co.aviz.senders' },
     ];
-    const { fetchMock, calls } = fakeBackend({ tokens, deadApns: [dead] });
-    vi.stubGlobal('fetch', fetchMock);
-    const payload = { type: 'INSERT', table: 'jump_video_comments', record: { video_id: 'v1', user_id: USER, display_name: 'Dana', text: 'wow' } };
-    const res = await worker.fetch(post('/api/push/webhook', payload, { 'x-push-secret': 'hook-secret-123' }), apnsEnv());
+    const g = backend({ tokens, deadApns: [dead] });
+    const res = await send(g, '/api/push/send', { ...note, title: 'תגובה חדשה מ-Dana', body: 'wow' }, secret, apnsEnv());
     expect(await res.json()).toEqual({ sent: 2, failed: 1, removed: 1 });
-    const apnsCalls = calls.filter((c) => c.url.includes('push.apple.com'));
+    const apnsCalls = g.calls.filter((c) => c.url.includes('push.apple.com'));
     expect(apnsCalls).toHaveLength(2);
     const live = apnsCalls.find((c) => c.url.endsWith(IOS));
     expect(live.headers['apns-topic']).toBe('co.aviz.senders.dev');
@@ -207,45 +167,32 @@ describe('direct APNs (APNS_* secrets set)', () => {
     expect(JSON.parse(Buffer.from(c, 'base64url').toString()).iss).toBe('6JUBUYK73K');
     const valid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, APNS_PUBLIC, Buffer.from(sig, 'base64url'), new TextEncoder().encode(`${h}.${c}`));
     expect(valid).toBe(true);
-    expect(calls.filter((x) => x.url.includes('messages:send'))).toHaveLength(1);
-    expect(calls.some((x) => x.method === 'DELETE' && x.url.includes(dead))).toBe(true);
+    expect(g.calls.filter((x) => x.url.includes('messages:send'))).toHaveLength(1);
+    expect(g.paths().filter((p) => p.startsWith('push_tokens/'))).toHaveLength(2);
   });
 
-  it('uses the sandbox host with APNS_SANDBOX=true; partial APNS_* config = off', async () => {
-    const { fetchMock, calls } = fakeBackend({ tokens: [{ token: IOS, user_id: OWNER, platform: 'ios', app_id: 'co.aviz.senders' }] });
-    vi.stubGlobal('fetch', fetchMock);
-    const acct = { type: 'UPDATE', table: 'profiles', record: { id: OWNER, status: 'active' }, old_record: { status: 'disabled' } };
-    await worker.fetch(post('/api/push/webhook', acct, { 'x-push-secret': 'hook-secret-123' }), apnsEnv({ APNS_SANDBOX: 'true' }));
-    expect(calls.some((c) => c.url.startsWith('https://api.sandbox.push.apple.com/3/device/'))).toBe(true);
-    const partial = await worker.fetch(post('/api/push/webhook', acct, { 'x-push-secret': 'hook-secret-123' }), env({ FIREBASE_SERVICE_ACCOUNT_JSON: '', APNS_KEY_ID: 'K', APNS_TEAM_ID: 'T' }));
-    expect(await partial.json()).toMatchObject({ skipped: 'push_not_configured' });
+  it('uses the sandbox host with APNS_SANDBOX=true; partial APNS_* config = no direct APNs', async () => {
+    const g = backend({ tokens: [{ token: IOS, user_id: OWNER, platform: 'ios', app_id: 'co.aviz.senders' }] });
+    await send(g, '/api/push/send', note, secret, apnsEnv({ APNS_SANDBOX: 'true' }));
+    expect(g.calls.some((c) => c.url.startsWith('https://api.sandbox.push.apple.com/3/device/'))).toBe(true);
+    const g2 = backend({ tokens: [{ token: IOS, user_id: OWNER, platform: 'ios', app_id: 'co.aviz.senders' }] });
+    const partial = await send(g2, '/api/push/send', note, secret, env({ APNS_KEY_ID: 'K', APNS_TEAM_ID: 'T' }));
+    expect(await partial.json()).toMatchObject({ sent: 0, failed: 1 });
     expect(isApnsToken(IOS)).toBe(true);
     expect(isApnsToken('abc:APA91b-xyz')).toBe(false);
   });
 });
 
-describe('FCM project', () => {
-  it('sends through FIREBASE_PROJECT_ID (wrangler var) when set', async () => {
-    const { fetchMock, calls } = fakeBackend();
-    vi.stubGlobal('fetch', fetchMock);
-    const acct = { type: 'UPDATE', table: 'profiles', record: { id: OWNER, status: 'active' }, old_record: { status: 'disabled' } };
-    await worker.fetch(post('/api/push/webhook', acct, { 'x-push-secret': 'hook-secret-123' }), env({ FIREBASE_PROJECT_ID: 'senders-aviz' }));
-    expect(calls.some((c) => c.url === 'https://fcm.googleapis.com/v1/projects/senders-aviz/messages:send')).toBe(true);
-  });
-});
-
 describe('push send (admin)', () => {
-  it('refuses non-admins, allows admins', async () => {
-    let backend = fakeBackend({ admin: false });
-    vi.stubGlobal('fetch', backend.fetchMock);
+  it('refuses non-admins, allows admins, drops external URLs', async () => {
     const body = { user_id: OWNER, title: 'Hi', body: 'x', url: 'https://evil.example' };
-    expect((await worker.fetch(post('/api/push/send', body, { authorization: 'Bearer u' }), env())).status).toBe(403);
-    backend = fakeBackend({ admin: true });
-    vi.stubGlobal('fetch', backend.fetchMock);
-    const ok = await worker.fetch(post('/api/push/send', body, { authorization: 'Bearer u' }), env());
+    let g = backend({ admin: false });
+    expect((await send(g, '/api/push/send', body, await auth())).status).toBe(403);
+    g = backend({ admin: true });
+    const ok = await send(g, '/api/push/send', body, await auth());
     expect(ok.status).toBe(200);
-    const send = backend.calls.find((c) => c.url.includes('messages:send'));
-    expect(send.body.message.data.url).toBeUndefined();
+    const sent = g.calls.find((c) => c.url.includes('messages:send'));
+    expect(sent.body.message.data.url).toBeUndefined();
   });
 });
 
