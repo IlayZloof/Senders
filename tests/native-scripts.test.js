@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest';
+import { excluded, resized } from '../scripts/prepare-native-web.mjs';
+import { versionCode, FLOOR } from '../scripts/android-version.mjs';
+import { reversedClientId, envXcconfig, PLACEHOLDER_SCHEME } from '../scripts/ios-env-xcconfig.mjs';
+import { findSecrets, findPlaceholders, readEnvText } from '../scripts/check-env-bundle.mjs';
+import { configEnvName, parseEnvFile } from '../vite.config.js';
+
+const b64url = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+const fakeJwt = (payload) => `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url(payload)}.c2lnbmF0dXJlc2lnbmF0dXJl`;
+
+describe('prepare-native-web', () => {
+  it('leaves web-only files out of the app', () => {
+    expect(excluded('sw.js')).toBe(true);
+    expect(excluded('manifest.webmanifest')).toBe(true);
+    expect(excluded('_headers')).toBe(true);
+    expect(excluded('assets/ui-abc.js.map')).toBe(true);
+    expect(excluded('assets/ui-abc.js')).toBe(false);
+    expect(excluded('privacy.html')).toBe(false);
+    expect(excluded('images/spots/a.jpg')).toBe(false);
+  });
+  it('downscales spot and hero photos only', () => {
+    expect(resized('images/spots/akko.jpg')).toBe(true);
+    expect(resized('images/hero/hero.png')).toBe(true);
+    expect(resized('icons/icon-512.png')).toBe(false);
+    expect(resized('images/spots/readme.txt')).toBe(false);
+  });
+});
+
+describe('android-version', () => {
+  it('never goes below the floor and grows with the run', () => {
+    expect(versionCode(1, 1)).toBeGreaterThanOrEqual(FLOOR);
+    expect(versionCode(100, 2)).toBe(2002);
+    expect(versionCode(100, 3)).toBeGreaterThan(versionCode(100, 2));
+  });
+  it('rejects bad input', () => {
+    expect(() => versionCode('x', 1)).toThrow();
+    expect(() => versionCode(1, 10)).toThrow();
+  });
+});
+
+describe('ios-env-xcconfig', () => {
+  it('reverses a Google iOS client id', () => {
+    expect(reversedClientId('123-abc.apps.googleusercontent.com')).toBe('com.googleusercontent.apps.123-abc');
+  });
+  it('uses a placeholder scheme for placeholders / empty values', () => {
+    expect(reversedClientId('__MISSING_GOOGLE_IOS_CLIENT_ID__')).toBe('');
+    const text = envXcconfig('dev', 'PRODUCT_BUNDLE_IDENTIFIER = co.aviz.senders.dev', { VITE_GOOGLE_IOS_CLIENT_ID: '' });
+    expect(text).toContain(`GOOGLE_REVERSED_CLIENT_ID = ${PLACEHOLDER_SCHEME}`);
+    expect(text).toContain('co.aviz.senders.dev');
+  });
+});
+
+describe('check-env-bundle', () => {
+  it('flags a service_role JWT but not an anon JWT', () => {
+    expect(findSecrets(`const k="${fakeJwt({ role: 'service_role', iss: 'supabase' })}"`)).toHaveLength(1);
+    expect(findSecrets(`const k="${fakeJwt({ role: 'anon', iss: 'supabase' })}"`)).toHaveLength(0);
+  });
+  it('flags other secret shapes', () => {
+    expect(findSecrets('x="sb_secret_abcdefghijklmnop"').length).toBe(1);
+    expect(findSecrets('-----BEGIN PRIVATE KEY-----').length).toBe(1);
+    expect(findSecrets('{"type": "service_account"}').length).toBe(1);
+    expect(findSecrets('role:"service_role"').length).toBe(1);
+  });
+  it('lists __MISSING_ placeholders once each', () => {
+    expect(findPlaceholders('a __MISSING_X__ b __MISSING_X__ __MISSING_Y_2__ __SUPPORT_EMAIL__')).toEqual(['__MISSING_X__', '__MISSING_Y_2__']);
+  });
+  it('parses env files', () => {
+    expect(readEnvText('# c\nVITE_A=1\n  VITE_B = x\nVITE_C=a=b\n')).toEqual({ VITE_A: '1', VITE_C: 'a=b' });
+  });
+});
+
+describe('vite env config', () => {
+  it('maps Vite modes to config files', () => {
+    expect(configEnvName('development')).toBe('dev');
+    expect(configEnvName('dev')).toBe('dev');
+    expect(configEnvName('production')).toBe('prod');
+    expect(configEnvName('prod')).toBe('prod');
+  });
+  it('the committed config files have the expected keys and no secrets', async () => {
+    const { readFileSync } = await import('node:fs');
+    for (const name of ['dev', 'prod']) {
+      const text = readFileSync(new URL(`../config/${name}.env`, import.meta.url), 'utf8');
+      const env = parseEnvFile(text);
+      expect(env.VITE_ENV).toBe(name);
+      for (const key of ['VITE_APP_ORIGIN', 'VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY', 'VITE_PUSH_ENABLED']) {
+        expect(env[key], `${name} ${key}`).toBeTruthy();
+      }
+      expect(findSecrets(text)).toEqual([]);
+    }
+  });
+});

@@ -8,6 +8,12 @@
     "test": "vitest run",
     "prebuild": "npm test",
     "build": "vite build",
+    "build:dev": "npm test && vite build --mode dev",
+    "build:prod": "npm test && vite build --mode prod",
+    "check-env-bundle": "node scripts/check-env-bundle.mjs",
+    "native:dev": "npm run build:dev && node scripts/prepare-native-web.mjs && node scripts/ios-env-xcconfig.mjs dev && SENDERS_ENV=dev cap sync",
+    "native:prod": "npm run build:prod && node scripts/prepare-native-web.mjs && node scripts/ios-env-xcconfig.mjs prod && SENDERS_ENV=prod cap sync",
+    "native:assets": "node scripts/native-assets.mjs",
     "preview": "vite preview",
     "deploy": "npm run build && mkdir -p .wrangler-tmp && TMPDIR=\"$PWD/.wrangler-tmp\" wrangler deploy --config wrangler.jsonc --no-autoconfig"
   },

@@ -10,8 +10,13 @@ import {
 
 import { reportMissingSchema } from './missing-feature.js';
 import { publicUrl } from './native/platform.js';
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
+/** config/<env>.env placeholders (__MISSING_...__) count as "not configured". */
+function configured(value) {
+  const v = String(value || '').trim();
+  return v && !/^__[A-Z0-9_]+__$/.test(v) ? v : '';
+}
+const SUPABASE_URL = configured(import.meta.env.VITE_SUPABASE_URL);
+const SUPABASE_KEY = configured(import.meta.env.VITE_SUPABASE_ANON_KEY);
 const ADMIN_EMAILS = (
   import.meta.env.VITE_ADMIN_EMAIL || 'ilay.zloof@gmail.com'
 )
