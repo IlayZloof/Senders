@@ -3,7 +3,7 @@
  *
  * Worker configuration (docs/native-apps.md "Worker secrets"):
  *   FIREBASE_SERVICE_ACCOUNT_JSON  secret: service account of THIS environment's Firebase project
- *   FIREBASE_PROJECT_ID            var: senders-aviz (prod) / the dev project; must match the service account
+ *   FIREBASE_PROJECT_ID            var: senders-aviz (prod) / senders-aviz-dev (dev); must match the service account
  *   OWNER_EMAILS                   var: verified emails that are always admins (superadmin), e.g. ilay.zloof@gmail.com
  */
 import { requireToken } from './auth.js';

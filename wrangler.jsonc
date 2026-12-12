@@ -13,7 +13,7 @@
   // (docs/native-apps.md "Worker secrets"): FIREBASE_SERVICE_ACCOUNT_JSON, PUSH_WEBHOOK_SECRET,
   // APNS_KEY_ID, APNS_TEAM_ID, APNS_KEY_P8.
   "vars": {
-    // Firebase project of this environment: ID tokens are verified against it and it must equal the
+    // Firebase project of this environment (senders-aviz, number 249607581768): ID tokens are verified against it and it must equal the
     // service account's project_id (otherwise every API answers 503 project_mismatch).
     "FIREBASE_PROJECT_ID": "senders-aviz",
     // Verified emails that are always active admins (superadmin). Comma separated.
@@ -36,8 +36,9 @@
     "dev": {
       "name": "senders-dev",
       "vars": {
-        // Empty until the dev Firebase project exists: every authenticated API answers 503 (no prod fallback).
-        "FIREBASE_PROJECT_ID": "",
+        // Dev Firebase project (number 1080770441179). Must equal FIREBASE_SERVICE_ACCOUNT_JSON's project_id
+        // of the senders-dev Worker, otherwise every authenticated API answers 503 (never a prod fallback).
+        "FIREBASE_PROJECT_ID": "senders-aviz-dev",
         "OWNER_EMAILS": "ilay.zloof@gmail.com"
       },
       //   npx wrangler r2 bucket create senders-media-dev

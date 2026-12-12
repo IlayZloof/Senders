@@ -1,8 +1,9 @@
 // Deploy firestore.rules (+ composite indexes) with the Firebase Rules / Firestore Admin REST APIs.
 // Auth: a service-account JSON from env SA_JSON (CI secret) or the file in env SA_FILE. No dependencies.
 // Usage: node scripts/deploy-firestore-rules.mjs --project <alias|id> [--dry-run]
-// Aliases come from .firebaserc (prod -> senders-aviz; dev -> the dev project, still a __MISSING_ placeholder).
-// Same script as Freestyle (fs-admin/scripts/deploy-firestore-rules.mjs); Senders only adds the placeholder guard.
+// Aliases come from .firebaserc (prod -> senders-aviz; dev -> senders-aviz-dev).
+// Same script as Freestyle (fs-admin/scripts/deploy-firestore-rules.mjs); Senders adds a placeholder guard (a __MISSING_ alias is never deployed) and refuses a
+// service account of another project.
 import { readFileSync } from 'node:fs';
 import { createSign } from 'node:crypto';
 
@@ -22,6 +23,11 @@ const rulesFile = fb.rules;
 const rules = readFileSync(rulesFile, 'utf8');
 
 const sa = JSON.parse(process.env.SA_JSON || readFileSync(process.env.SA_FILE, 'utf8'));
+// FIREBASE_SERVICE_ACCOUNT_DEV must never touch prod (and the other way round).
+if (sa.project_id && sa.project_id !== project) {
+  console.error(`service account is for project ${sa.project_id}, not ${project} ("${alias}"): wrong secret?`);
+  process.exit(2);
+}
 const b64u = (s) => Buffer.from(s).toString('base64url');
 
 async function accessToken() {

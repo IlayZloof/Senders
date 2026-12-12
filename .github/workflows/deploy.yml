@@ -48,9 +48,10 @@ jobs:
       - name: Build (npm run build:prod)
         run: npm run build:prod
 
-      # Fails on service-account keys, private keys, R2 secrets, or the dev project's values in the bundle.
+      # Strict: fails on service-account keys, private keys, R2 secrets, senders-aviz-dev values or
+      # __MISSING_ placeholders in the bundle.
       - name: Check the bundle (no secrets, prod project only)
-        run: node scripts/check-env-bundle.mjs prod --allow-placeholders
+        run: node scripts/check-env-bundle.mjs prod
 
       - name: Show version being deployed
         run: cat dist/version.json

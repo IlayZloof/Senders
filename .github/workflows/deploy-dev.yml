@@ -1,11 +1,13 @@
 name: Deploy preview (senders-dev)
 
 # Preview deploy: every push to dev builds the site with config/dev.env and deploys the senders-dev
-# Worker (wrangler env "dev": its own FIREBASE_PROJECT_ID and R2 senders-media-dev), so changes can
-# be checked on a phone before "promote". Production is untouched.
+# Worker (wrangler env "dev": FIREBASE_PROJECT_ID senders-aviz-dev and R2 senders-media-dev), so changes
+# can be checked on a phone before "promote". Production is untouched.
+# URL: https://senders-dev.ilay-zloof.workers.dev until the Worker moves to the Cloudflare account that holds
+# aviz.co.il, then https://dev.senders.aviz.co.il (docs/native-apps.md "Domains").
 #
-# The dev Firebase project does not exist yet: while config/dev.env holds __MISSING_DEV_FIREBASE_*
-# placeholders this workflow skips with a warning. It never falls back to the prod project.
+# Guard: if config/dev.env ever holds __MISSING_ Firebase placeholders again this workflow skips with a
+# warning. It never falls back to the prod project.
 #
 # Secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID. Rules: repo variable
 # DEPLOY_FIRESTORE_RULES_DEV=true + secret FIREBASE_SERVICE_ACCOUNT_DEV (opt-in, like Freestyle).
@@ -38,7 +40,7 @@ jobs:
         run: |
           node scripts/firebase-config-status.mjs dev | tee -a "$GITHUB_OUTPUT"
           if ! grep -q '^firebase_ok=true$' "$GITHUB_OUTPUT"; then
-            echo "::warning title=Preview deploy skipped::config/dev.env Firebase values are placeholders. Create the dev Firebase project, fill config/dev.env and .firebaserc, set FIREBASE_PROJECT_ID in wrangler.jsonc env.dev."
+            echo "::warning title=Preview deploy skipped::config/dev.env Firebase values are placeholders. Fill config/dev.env from the senders-aviz-dev web app; .firebaserc dev and wrangler.jsonc env.dev FIREBASE_PROJECT_ID must be senders-aviz-dev."
           fi
 
   deploy:
@@ -64,8 +66,9 @@ jobs:
       - name: Build (npm run build:dev)
         run: npm run build:dev
 
+      # Strict: no secrets, nothing from senders-aviz (prod), no __MISSING_ placeholders.
       - name: Check the bundle (no secrets, dev project only)
-        run: node scripts/check-env-bundle.mjs dev --allow-placeholders
+        run: node scripts/check-env-bundle.mjs dev
 
       - name: Show version being deployed
         run: cat dist/version.json
@@ -89,7 +92,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Deploy firestore.rules + indexes to the dev project (Firebase Rules / Firestore Admin REST API)
+      - name: Deploy firestore.rules + indexes to senders-aviz-dev (Firebase Rules / Firestore Admin REST API)
         env:
           SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEV }}
         run: |

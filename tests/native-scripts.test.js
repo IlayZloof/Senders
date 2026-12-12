@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { excluded, resized } from '../scripts/prepare-native-web.mjs';
 import { versionCode, FLOOR } from '../scripts/android-version.mjs';
 import { reversedClientId, envXcconfig, PLACEHOLDER_SCHEME } from '../scripts/ios-env-xcconfig.mjs';
-import { findSecrets, findServerSecretNames, findPlaceholders, readEnvText } from '../scripts/check-env-bundle.mjs';
+import { check, findSecrets, findServerSecretNames, findPlaceholders, readEnvText } from '../scripts/check-env-bundle.mjs';
 import { firebaseConfigStatus, parseEnvFile as parseConfigFile } from '../scripts/firebase-config-status.mjs';
 import { configEnvName, parseEnvFile } from '../vite.config.js';
 
@@ -99,25 +99,65 @@ describe('vite env config', () => {
       expect(Object.keys(env).filter((k) => /SUPABASE/.test(k))).toEqual([]);
       expect(findSecrets(text)).toEqual([]);
     }
-    // Prod = senders-aviz; dev must never point at the prod project (placeholders until it exists).
+    // Prod = senders-aviz, dev = senders-aviz-dev; dev must never point at the prod project.
     const prod = parseEnvFile(readFileSync(new URL('../config/prod.env', import.meta.url), 'utf8'));
     const dev = parseEnvFile(readFileSync(new URL('../config/dev.env', import.meta.url), 'utf8'));
     expect(prod.VITE_FIREBASE_PROJECT_ID).toBe('senders-aviz');
     expect(prod.VITE_FIREBASE_MESSAGING_SENDER_ID).toBe('249607581768');
-    for (const key of Object.keys(prod).filter((k) => k.startsWith('VITE_FIREBASE_'))) {
+    expect(dev.VITE_FIREBASE_PROJECT_ID).toBe('senders-aviz-dev');
+    expect(dev.VITE_FIREBASE_MESSAGING_SENDER_ID).toBe('1080770441179');
+    for (const env of [prod, dev]) {
+      const sender = env.VITE_FIREBASE_MESSAGING_SENDER_ID;
+      expect(env.VITE_FIREBASE_APP_ID.startsWith(`1:${sender}:web:`)).toBe(true);
+      expect(env.VITE_GOOGLE_WEB_CLIENT_ID.startsWith(`${sender}-`)).toBe(true);
+      expect(env.VITE_GOOGLE_IOS_CLIENT_ID.startsWith(`${sender}-`)).toBe(true);
+    }
+    for (const key of Object.keys(prod).filter((k) => k.startsWith('VITE_FIREBASE_') || k.startsWith('VITE_GOOGLE_'))) {
       expect(dev[key], key).not.toBe(prod[key]);
     }
   });
 });
 
+describe('check-env-bundle cross-environment ids', () => {
+  it('prod senders-aviz is not found inside dev senders-aviz-dev, but a real prod id is', async () => {
+    const { mkdtempSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const bundle = (js) => {
+      const dir = mkdtempSync(join(tmpdir(), 'senders-bundle-'));
+      writeFileSync(join(dir, 'index.html'), '<!doctype html>');
+      writeFileSync(join(dir, 'app.js'), js);
+      return dir;
+    };
+    const dev = 'const c={projectId:"senders-aviz-dev",authDomain:"senders-aviz-dev.firebaseapp.com"};';
+    expect(check({ name: 'dev', distDir: bundle(dev), allowPlaceholders: false, env: {} }).problems).toEqual([]);
+    const leaked = check({ name: 'dev', distDir: bundle(`${dev}const p="senders-aviz";`), allowPlaceholders: false, env: {} });
+    expect(leaked.problems).toContain('prod Firebase project id is in the dev bundle');
+  });
+});
+
 describe('firebase-config-status', () => {
-  it('prod is complete, dev is still placeholders (no prod fallback)', async () => {
+  it('prod and dev are complete, each on its own project', async () => {
     const { readFileSync } = await import('node:fs');
     const prod = firebaseConfigStatus(parseConfigFile(readFileSync('config/prod.env', 'utf8')));
     expect(prod).toEqual({ ok: true, projectId: 'senders-aviz', missing: [] });
     const dev = firebaseConfigStatus(parseConfigFile(readFileSync('config/dev.env', 'utf8')));
+    expect(dev).toEqual({ ok: true, projectId: 'senders-aviz-dev', missing: [] });
+  });
+
+  it('placeholders count as missing (an unconfigured environment is skipped, no prod fallback)', () => {
+    const dev = firebaseConfigStatus({ VITE_FIREBASE_PROJECT_ID: '__MISSING_DEV_FIREBASE_PROJECT_ID__' });
     expect(dev.ok).toBe(false);
     expect(dev.projectId).toBe('');
     expect(dev.missing).toContain('VITE_FIREBASE_PROJECT_ID');
+  });
+
+  it('.firebaserc and wrangler.jsonc use the same project per environment as config/*.env', async () => {
+    const { readFileSync } = await import('node:fs');
+    const rc = JSON.parse(readFileSync('.firebaserc', 'utf8')).projects;
+    expect(rc).toMatchObject({ prod: 'senders-aviz', dev: 'senders-aviz-dev' });
+    const wrangler = readFileSync('wrangler.jsonc', 'utf8');
+    expect(wrangler).toMatch(/"FIREBASE_PROJECT_ID": "senders-aviz",/);
+    expect(wrangler).toMatch(/"FIREBASE_PROJECT_ID": "senders-aviz-dev",/);
   });
 });

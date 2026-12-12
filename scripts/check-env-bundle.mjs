@@ -130,8 +130,11 @@ export function check({ name, distDir, allowPlaceholders, env = process.env }) {
   for (const [label, key] of crossKeys) {
     const value = theirs[key];
     if (!value || isPlaceholder(value) || value === effective(key)) continue;
-    // The other origin may legitimately be a prefix (https://senders... vs https://dev.senders...).
-    const re = key === 'VITE_APP_ORIGIN' ? new RegExp(`["'\`]${escapeRe(value)}["'\`/]`) : new RegExp(escapeRe(value));
+    // The other origin may legitimately be a prefix (https://senders... vs https://dev.senders...), and so
+    // may an id (prod senders-aviz is a prefix of dev senders-aviz-dev): match whole tokens only.
+    const re = key === 'VITE_APP_ORIGIN'
+      ? new RegExp(`["'\`]${escapeRe(value)}["'\`/]`)
+      : new RegExp(`(?<![\\w-])${escapeRe(value)}(?![\\w-])`);
     if (re.test(bundle)) problems.push(`${other} ${label} is in the ${name} bundle`);
   }
   return { problems, warnings };
