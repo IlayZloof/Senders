@@ -19,7 +19,7 @@ name: Android release
 
 on:
   push:
-    branches: [dev, main]
+    branches: ['**']
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -38,11 +38,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref_name }}
+  group: android-${{ github.ref_name }}-${{ contains(github.event.head_commit.message, '[android-prod]') && 'prod' || 'env' }}
   cancel-in-progress: true
 
 jobs:
   config:
+    # dev/main pushes and manual runs; other branches only with [android] (dev) or [android-prod] (prod) in the head commit message.
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'dev' || github.ref_name == 'main' || contains(github.event.head_commit.message, '[android]') || contains(github.event.head_commit.message, '[android-prod]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -51,8 +53,8 @@ jobs:
       can_sign: ${{ steps.check.outputs.can_sign }}
       can_upload: ${{ steps.check.outputs.can_upload }}
     env:
-      ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
-      HAS_GOOGLE_SERVICES: ${{ ((github.ref_name == 'main' && secrets.GOOGLE_SERVICES_JSON_PROD || '') || (github.ref_name != 'main' && secrets.GOOGLE_SERVICES_JSON_DEV || '')) != '' }}
+      ENV_NAME: ${{ (github.ref_name == 'main' || contains(github.event.head_commit.message, '[android-prod]')) && 'prod' || 'dev' }}
+      HAS_GOOGLE_SERVICES: ${{ (((github.ref_name == 'main' || contains(github.event.head_commit.message, '[android-prod]')) && secrets.GOOGLE_SERVICES_JSON_PROD || '') || (!(github.ref_name == 'main' || contains(github.event.head_commit.message, '[android-prod]')) && secrets.GOOGLE_SERVICES_JSON_DEV || '')) != '' }}
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
       HAS_STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD != '' }}
       HAS_KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
