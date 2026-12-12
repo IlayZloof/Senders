@@ -1,0 +1,4 @@
+source "https://rubygems.org"
+
+# iOS TestFlight pipeline (.github/workflows/ios-release.yml, ios/App/fastlane/Fastfile).
+gem "fastlane", "~> 2.225"

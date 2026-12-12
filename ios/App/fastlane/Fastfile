@@ -1,0 +1,97 @@
+# iOS TestFlight lane for the Senders Capacitor app (docs/native-apps.md), same pipeline as the
+# Freestyle app: App Store Connect API key, cloud-managed automatic signing,
+# build number = max(latest TestFlight + 1, GITHUB_RUN_NUMBER), upload and wait for processing.
+#
+# Run from ios/App (Gemfile + Gemfile.lock live there): `bundle exec fastlane beta`
+# Env (step-scoped secrets in CI): ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_CONTENT (base64 .p8), APP_IDENTIFIER.
+# The bundle id / display name themselves come from Config/Env.xcconfig (written by CI per branch).
+require "base64"
+require "shellwords"
+require "tmpdir"
+
+default_platform(:ios)
+
+TEAM_ID = "6JUBUYK73K"
+APP_ID  = ENV.fetch("APP_IDENTIFIER", "co.aviz.senders.dev")
+# Capacitor + SPM: a plain project (no CocoaPods workspace); packages resolve from CapApp-SPM.
+XCODEPROJ = File.expand_path("../App.xcodeproj", __dir__)
+
+platform :ios do
+  desc "Build, sign (cloud-managed, automatic) and upload to TestFlight"
+  lane :beta do
+    # Defined before anything that can raise so `ensure` can always reference it.
+    key_path = nil
+
+    key_id    = ENV.fetch("ASC_KEY_ID")
+    issuer_id = ENV.fetch("ASC_ISSUER_ID")
+    key_b64   = ENV.fetch("ASC_KEY_CONTENT").gsub(/\s+/, "")
+
+    api_key = app_store_connect_api_key(
+      key_id: key_id,
+      issuer_id: issuer_id,
+      key_content: key_b64,
+      is_key_content_base64: true,
+      in_house: false
+    )
+
+    # xcodebuild needs the .p8 on disk for -authenticationKeyPath
+    key_dir  = ENV["RUNNER_TEMP"].to_s.empty? ? Dir.tmpdir : ENV["RUNNER_TEMP"]
+    key_path = File.join(key_dir, "AuthKey_#{key_id}.p8")
+    File.open(key_path, "wb", 0o600) { |f| f.write(Base64.decode64(key_b64)) }
+    File.chmod(0o600, key_path)
+
+    setup_ci
+
+    latest = latest_testflight_build_number(
+      api_key: api_key,
+      app_identifier: APP_ID,
+      initial_build_number: 0
+    )
+    build_number = [latest.to_i + 1, ENV["GITHUB_RUN_NUMBER"].to_i].max
+    UI.message("Using build number #{build_number} for #{APP_ID} (latest TestFlight: #{latest})")
+    increment_build_number(
+      xcodeproj: XCODEPROJ,
+      build_number: build_number
+    )
+
+    auth_args = [
+      "-allowProvisioningUpdates",
+      "-authenticationKeyPath #{key_path.shellescape}",
+      "-authenticationKeyID #{key_id.shellescape}",
+      "-authenticationKeyIssuerID #{issuer_id.shellescape}"
+    ].join(" ")
+
+    build_app(
+      project: XCODEPROJ,
+      scheme: "App",
+      configuration: "Release",
+      export_method: "app-store",
+      export_team_id: TEAM_ID,
+      export_options: {
+        signingStyle: "automatic",
+        teamID: TEAM_ID
+      },
+      # gym forwards xcargs to both archive and export; passing export_xcargs
+      # too duplicates the auth flags and xcodebuild -exportArchive rejects that.
+      xcargs: auth_args,
+      # Fixed SPM checkout dir so CI can cache it (ios-release.yml); unset locally = Xcode's default.
+      cloned_source_packages_path: ENV["SPM_CLONED_SOURCE_PACKAGES"].to_s.empty? ? nil : ENV["SPM_CLONED_SOURCE_PACKAGES"],
+      output_directory: "build_output",
+      output_name: "App.ipa"
+    )
+
+    # Default: wait for processing so CI reports the processing result.
+    # Set SKIP_WAITING=true to return right after upload.
+    skip_waiting = ENV.fetch("SKIP_WAITING", "false") == "true"
+    upload_options = {
+      api_key: api_key,
+      app_identifier: APP_ID,
+      skip_waiting_for_build_processing: skip_waiting,
+      distribute_external: false
+    }
+    upload_options[:wait_processing_timeout_duration] = 1800 unless skip_waiting
+    upload_to_testflight(upload_options)
+  ensure
+    File.delete(key_path) if key_path && File.exist?(key_path)
+  end
+end

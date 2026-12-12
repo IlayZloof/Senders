@@ -7,7 +7,7 @@
  *
  * Env.xcconfig = the contents of Config/<env>.xcconfig (bundle id, display name, team, signing) +
  * GOOGLE_REVERSED_CLIENT_ID (Info.plist URL scheme for Google Sign-In), computed from
- * VITE_GOOGLE_IOS_CLIENT_ID in config/<env>.env. Empty client ID -> a harmless placeholder scheme
+ * VITE_GOOGLE_IOS_CLIENT_ID (environment variable, else config/<env>.env). Empty client ID -> a harmless placeholder scheme
  * (the app hides Google sign-in until it is set).
  */
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -52,6 +52,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const root = resolve(import.meta.dirname, '..')
   const base = readFileSync(join(root, `ios/App/Config/${name}.xcconfig`), 'utf8')
   const env = readEnvFile(readFileSync(join(root, `config/${name}.env`), 'utf8'))
+  // CI passes the client id as an env var (repo secret) until it is committed to config/<env>.env.
+  if (process.env.VITE_GOOGLE_IOS_CLIENT_ID) env.VITE_GOOGLE_IOS_CLIENT_ID = process.env.VITE_GOOGLE_IOS_CLIENT_ID
   const out = resolve(process.argv[3] ?? join(root, 'ios/App/Config/Env.xcconfig'))
   const text = envXcconfig(name, base, env)
   writeFileSync(out, text)
