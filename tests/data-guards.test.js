@@ -7,7 +7,6 @@ import {
   RECORDER_MIME_PREFERENCE, VIDEO_ERR, MAX_VIDEO_BYTES,
   fitWithin, videoErrorKind, shouldReloadForVersion, clearWebmAlphaFlag,
   isUnshippedLocalVideo, isWebmUrl, repairedWebmBytes,
-  classifySignUpResult, isAlreadyRegisteredAuthError,
   isAuthCallbackUrl, isSoftKeyboardOpen, visualViewportBottomShift,
 } from '../js/data-guards.js';
 
@@ -156,7 +155,7 @@ describe('unshipped seed videos (bug: iPhone showed format error for missing /vi
   it('detects relative and absolute /videos/ paths', () => {
     expect(isUnshippedLocalVideo('/videos/spots/eilat-katza-2.mov')).toBe(true);
     expect(isUnshippedLocalVideo('https://senders-dev.ilay-zloof.workers.dev/videos/spots/x.mp4')).toBe(true);
-    expect(isUnshippedLocalVideo('https://x.supabase.co/storage/v1/object/public/jump-videos/a.webm')).toBe(false);
+    expect(isUnshippedLocalVideo('https://senders-ops.ilay-zloof.workers.dev/media/videos/u1/a.webm')).toBe(false);
     expect(isUnshippedLocalVideo('/images/spots/eilat-katza-8.jpg')).toBe(false);
     expect(isUnshippedLocalVideo('')).toBe(false);
   });
@@ -165,12 +164,12 @@ describe('unshipped seed videos (bug: iPhone showed format error for missing /vi
       '/images/spots/eilat-katza-8.jpg',
       '/videos/spots/eilat-katza-2.mov',
       '/videos/spots/eilat-katza-bridge.mp4',
-      'https://rtaqgkaobhecupjzxdex.supabase.co/storage/v1/object/public/jump-videos/a.webm',
+      'https://senders-ops.ilay-zloof.workers.dev/media/videos/u1/a.webm',
     ];
     const kept = srcs.filter((s) => !isUnshippedLocalVideo(s));
     expect(kept).toEqual([
       '/images/spots/eilat-katza-8.jpg',
-      'https://rtaqgkaobhecupjzxdex.supabase.co/storage/v1/object/public/jump-videos/a.webm',
+      'https://senders-ops.ilay-zloof.workers.dev/media/videos/u1/a.webm',
     ]);
   });
   it('labels missing seed videos as load error, not unsupported codec', () => {
@@ -190,21 +189,6 @@ describe('WebM playback repair helpers', () => {
     expect([...out]).toEqual([0x1a, 0x45, 0x53, 0xc0, 0x81, 0x00, 0x00]);
     expect([...bad]).toEqual([0x1a, 0x45, 0x53, 0xc0, 0x81, 0x01, 0x00]); // original untouched
     expect(repairedWebmBytes(Uint8Array.from([0x53, 0xc0, 0x81, 0x00]))).toBeNull();
-  });
-});
-
-describe('email signup classification (bug: signup flipped to login / wrong-password)', () => {
-  it('classifySignUpResult: session, confirm-email, already-registered, empty', () => {
-    expect(classifySignUpResult({ session: { access_token: 'x' }, user: { identities: [{}] } })).toBe('session');
-    expect(classifySignUpResult({ session: null, user: { identities: [{ provider: 'email' }] } })).toBe('confirm_email');
-    expect(classifySignUpResult({ session: null, user: { identities: [] } })).toBe('already_registered');
-    expect(classifySignUpResult({ user: null, session: null })).toBe('empty');
-    expect(classifySignUpResult(null)).toBe('empty');
-  });
-  it('isAlreadyRegisteredAuthError maps codes and messages', () => {
-    expect(isAlreadyRegisteredAuthError({ code: 'user_already_exists' })).toBe(true);
-    expect(isAlreadyRegisteredAuthError({ message: 'User already registered' })).toBe(true);
-    expect(isAlreadyRegisteredAuthError({ message: 'Invalid login credentials' })).toBe(false);
   });
 });
 

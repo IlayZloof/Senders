@@ -7,7 +7,7 @@
  *        converted to FCM first (legacy IID batchImport).
  *   POST /api/push/send       (active admin token, or header x-push-secret)  { user_id | user_ids, title, body, url }
  *
- * Triggers (formerly Supabase Database Webhooks) are now direct calls from the Worker after the action:
+ * Triggers are direct calls from the Worker after the action:
  *   spot approved / rejected (server/admin.js)        -> the spot's creator
  *   account approved (status -> active, admin.js)     -> the user
  *   new reel comment (server/reels.js)                -> the reel's owner (not for own comments)

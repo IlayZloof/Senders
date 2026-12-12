@@ -11,7 +11,7 @@ def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 //   prod  -PAPP_ID=co.aviz.senders     -PAPP_LABEL='Senders'
 //   dev   -PAPP_ID=co.aviz.senders.dev -PAPP_LABEL='Senders Dev'
 // plus -PVERSION_CODE (scripts/android-version.mjs) and -PVERSION_NAME. The namespace / Java
-// package stays co.aviz.senders for both. Which site / Supabase project the app talks to comes from
+// package stays co.aviz.senders for both. Which site / Firebase project the app talks to comes from
 // the web bundle (config/<env>.env -> native-web/), not from Gradle.
 def appId = findProperty('APP_ID') ?: 'co.aviz.senders.dev'
 def appLabel = findProperty('APP_LABEL') ?: 'Senders Dev'

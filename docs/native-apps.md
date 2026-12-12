@@ -413,21 +413,6 @@ Distribution certificate can serve both: the Senders `IOS_DIST_CERT_*` secrets m
 (Push Notifications, Sign in with Apple), otherwise the export fails on the entitlements. Until the two secrets
 and both profiles exist, `ios-release.yml` skips the macOS job with a warning.
 
-## Cloudflare token check
-
-`.github/workflows/cloudflare-token-check.yml` (manual dispatch, and PRs to `dev` that touch the file) only
-makes GET calls with `CLOUDFLARE_API_TOKEN` and prints PASS/FAIL with the HTTP status for each check:
-
-- token verify;
-- token details (informational; most tokens lack *API Tokens Read*);
-- zone `aviz.co.il` visible, and whether its account equals `CLOUDFLARE_ACCOUNT_ID` (match / no-match only);
-- DNS records read;
-- Workers Routes read;
-- Workers scripts read for the account.
-
-It never prints the token, ids or response bodies, and it never fails the run: the results are in the job
-summary. Edit permissions cannot be proven with read-only calls, so the check only covers reads.
-
 ## Secrets and access
 
 None of these values are in the repo. The Firebase **web** config and the Google OAuth client ids are public and
@@ -462,8 +447,22 @@ GitHub secrets that **exist** today (Dec 2026): `ANDROID_KEYSTORE_BASE64`, `ANDR
 | `VITE_FIREBASE_*`, `VITE_GOOGLE_WEB_CLIENT_ID`, `VITE_GOOGLE_IOS_CLIENT_ID` | Public web config + OAuth client ids | Firebase web app / Auth → Google, per project | `config/<env>.env` (committed) | **Set** for prod and dev |
 | `VITE_SUPPORT_EMAIL` | Support email | Ilay | `config/*.env` | Missing |
 | Migration-only: `SUPABASE_DB_URL` (or `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`), `FIREBASE_SERVICE_ACCOUNT_FILE`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | One-time migration | Supabase / Firebase / Cloudflare R2 API token | Local shell of whoever runs `migration/migrate.mjs`; never CI | Missing (delete the R2 token afterwards) |
-| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | **Unused** (Supabase is gone) | — | GitHub secrets | Exist; DA can remove them later |
-| `VITE_ADMIN_EMAIL` | **Unused** as a secret (the value is in `config/*.env`) | — | GitHub secret | Exists; can be removed later |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_ADMIN_EMAIL` | Used **only by the old `deploy.yml` on `main`** (Supabase site); unused on `dev` / `native-app` | — | GitHub secrets | Exist; see "Delete after migration" |
+
+### Delete after migration
+
+Remove these only **after** `dev` has been merged to `main` and the Firebase prod deploy is green:
+
+- GitHub secret `VITE_SUPABASE_URL`
+- GitHub secret `VITE_SUPABASE_ANON_KEY`
+- GitHub secret `VITE_ADMIN_EMAIL` (the value lives in `config/*.env` now)
+- The Supabase project itself, once the migration has been verified (`migration/README.md`) and a backup is kept.
+
+Why the order matters: `main`'s current `deploy.yml` (the Supabase site) still writes these three secrets into
+`.env.local` and **fails if one is missing**. The `deploy.yml` on this branch uses none of them: it builds
+`npm run build:prod` from `config/prod.env` (the Firebase app). So the first push to `main` after the merge
+builds and deploys the Firebase app to `senders-ops`, and from then on the secrets are dead. The
+`deploy.yml` triggers are unchanged (every push to `main` + manual dispatch).
 
 ## Blockers (in order)
 

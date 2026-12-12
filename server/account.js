@@ -4,11 +4,11 @@
  * POST /api/account/bootstrap  (Firebase ID token)
  *   After sign-in / sign-up. Makes sure profiles/{uid} + accounts/{uid} exist (a new profile is
  *   'pending'), marks a matching invitation used, and promotes OWNER_EMAILS accounts (verified email)
- *   to active superadmin; AUTO_APPROVE_EMAILS accounts (verified email) become active, not admin. Replaces the Supabase triggers handle_new_user / mark_invitation_used.
+ *   to active superadmin; AUTO_APPROVE_EMAILS accounts (verified email) become active, not admin.
  *
  * POST /api/account/delete     (Firebase ID token)  { "confirm": "DELETE" }
  *   In-app account deletion (App Store 5.1.1(v), Play): R2 files, every Firestore document of the
- *   user (cascade like the Supabase delete_account_data(), migration 024), then the Auth user.
+ *   user (cascade), then the Auth user.
  *   Apple token revocation happens in the app right before (Firebase revokeAccessToken, like Freestyle).
  *
  * deleteUserData() is shared with the admin "delete user" action (server/admin.js).
@@ -98,8 +98,8 @@ export async function assertNotLastAdmin(sa, uid, profile) {
 }
 
 /**
- * Remove everything of `uid`: R2 files, Firestore documents (deletes + "set null" like the Supabase
- * foreign keys), then the Auth user. Order: files and content first, profile and Auth user last, so a
+ * Remove everything of `uid`: R2 files, Firestore documents (deletes, or "set null" for
+ * shared records), then the Auth user. Order: files and content first, profile and Auth user last, so a
  * failed run can simply be repeated. `audit` = { actorUid, label } when an admin deletes someone.
  */
 export async function deleteUserData(sa, env, uid, { audit = null } = {}) {

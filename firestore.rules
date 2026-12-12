@@ -1,11 +1,11 @@
 rules_version = '2';
 
-// Senders (Firestore), migrated from Supabase (supabase/ = the old SQL schema + RLS, reference only).
+// Senders (Firestore).
 // Data model + who may do what: docs/native-apps.md "Data model (Firestore)". Same file for the dev and
 // prod Firebase projects (scripts/deploy-firestore-rules.mjs). The only email-based rule is
 // isOwnerEmail(): verified owners may make their own profile 'active' (never admin).
 //
-// Field names stay snake_case as in the Supabase tables (the app and the migration map 1:1);
+// Field names are snake_case (migration/ maps the old data 1:1);
 // timestamps are Firestore Timestamps, set with serverTimestamp() (== request.time here).
 //
 // Server-only (Worker with the service account, rules are bypassed there): approving/disabling users,
@@ -18,7 +18,7 @@ service cloud.firestore {
     function profilePath(uid) { return /databases/$(database)/documents/profiles/$(uid); }
     function authorityPath(uid) { return /databases/$(database)/documents/profiles/$(uid)/private/authority; }
 
-    // Approved = profile status 'active' (Supabase kept the same value). New accounts start 'pending'
+    // Approved = profile status 'active'. New accounts start 'pending'
     // (waiting page) until an admin approves them through the Worker.
     function approved() {
       return signedIn() && exists(profilePath(me())) && get(profilePath(me())).data.get('status', '') == 'active';
@@ -167,7 +167,7 @@ service cloud.firestore {
         && createdNow(newData(), 'created_at')
         && exists(videoPath(newData().video_id));
     }
-    // Id = <video id>_<uid>: one like / save per person (the Supabase primary key).
+    // Id = <video id>_<uid>: one like / save per person.
     match /jump_video_likes/{id} {
       allow read: if approved();
       allow create: if reactionOk(id);

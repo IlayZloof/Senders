@@ -3,7 +3,7 @@
  *
  *   POST /api/reels/publish  { key, spot_id, spot_name, caption }   (approved account)
  *        The R2 object must exist under videos/<caller uid>/ (uploaded by PUT /api/media/upload);
- *        writes jump_videos/{id} with the server time. Replaces the Supabase RPC publish_jump_video.
+ *        writes jump_videos/{id} with the server time.
  *   POST /api/reels/delete   { id }                                  (owner or admin)
  *        Deletes the reel, its comments / likes / saves and the R2 file.
  *   POST /api/reels/comment  { video_id, text }                      (approved account)

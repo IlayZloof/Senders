@@ -2,8 +2,8 @@
  * Senders data layer. Cloud = Firebase Auth + Firestore (js/firebase.js, firestore.rules), media on
  * Cloudflare R2 through the Worker (/api/media/upload, /media/*), privileged actions through the
  * Worker's /api/* (server/). Without a Firebase config (local dev, __MISSING_ placeholders) the app
- * runs in local mode on localStorage, as before. Field names stay snake_case like the old Supabase
- * tables; Firestore Timestamps are turned into ISO strings on read (fromDoc).
+ * runs in local mode on localStorage, as before. Field names are snake_case; Firestore Timestamps are
+ * turned into ISO strings on read (fromDoc).
  */
 import {
   GoogleAuthProvider,
@@ -105,9 +105,9 @@ const CLOUD_DOWN_KEY = 'sendit_cloud_down';
 /**
  * A single failed fetch (flaky mobile network, request aborted by navigation,
  * Safari "Load failed") used to flip the whole tab into offline/local mode
- * forever: getSession() then ignored the real Supabase login and every gated
+ * forever: getSession() then ignored the real cloud login and every gated
  * page bounced to login. The flag now expires quickly and is cleared as soon as
- * Supabase answers again.
+ * the cloud answers again.
  */
 const CLOUD_DOWN_TTL_MS = 30_000;
 
@@ -481,7 +481,7 @@ function getLocalSession() {
 
 
 
-/** The Firebase user in the shape the pages use (Supabase-like: id, email, user_metadata). */
+/** The Firebase user in the shape the pages use (id, email, user_metadata). */
 function authUserOf(user) {
   if (!user) return null;
   return {
@@ -520,7 +520,7 @@ function sessionFromAuth(authUser, accessToken, profile) {
 /**
  * getSession() is called several times per page load (nav gate, page script,
  * canUseSite() inside every data loader, admin checks…). Each call used to hit
- * Supabase for the profile row, so a single page made 3–5 sequential profile
+ * Firestore for the profile row, so a single page made 3–5 sequential profile
  * round-trips before showing anything. Share one in-flight/just-resolved
  * result for a few seconds; any auth change or profile write invalidates it.
  */

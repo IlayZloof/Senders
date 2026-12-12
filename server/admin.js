@@ -7,8 +7,7 @@
  *   POST /api/admin/users/delete  { user_id }                                           delete account
  *   POST /api/admin/spots/moderate { spot_id, action: 'approve'|'reject' }             spot moderation
  *
- * Guards ported from the Supabase triggers (prevent_invalid_admin_change, admin_delete_user):
- * no disabling or deleting yourself, never remove / disable / delete the last active admin.
+ * Guards: no disabling or deleting yourself, never remove / disable / delete the last active admin.
  * Pushes (approved account, approved / rejected spot) go out after the commit, best effort.
  */
 import { HttpError, readJson, requireDocId } from './http.js';
