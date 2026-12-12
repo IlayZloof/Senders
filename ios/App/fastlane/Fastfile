@@ -101,7 +101,6 @@ platform :ios do
         adhoc: false,
         development: false,
         skip_install: false,
-        force: false,
         output_path: tmp_dir
       )
     rescue StandardError => e
