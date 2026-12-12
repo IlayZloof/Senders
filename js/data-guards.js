@@ -133,7 +133,7 @@ export function validateVideoFile(file, maxBytes = MAX_VIDEO_BYTES) {
   return { ok: true, type };
 }
 
-/** Map any storage/XHR/Supabase upload error to a clear Hebrew reason. */
+/** Map any storage/XHR/Worker upload error to a clear Hebrew reason. */
 export function uploadErrorMessage(err, size = 0) {
   const status = Number(err?.status ?? err?.statusCode ?? 0);
   const raw = `${err?.message || ''} ${err?.error || ''} ${err?.responseText || ''}`.toLowerCase();
@@ -264,7 +264,7 @@ export const RECORDER_MIME_PREFERENCE = [
 
 /**
  * Auth signup result classification (email confirm + anti-enumeration).
- * Supabase with Confirm email ON returns session=null for a real new user.
+ * Legacy (Supabase era, kept for tests): Confirm email ON returned session=null for a real new user.
  * For an email that already exists it often returns a user with identities=[]
  * and no error (anti-enumeration) — that must NOT be treated as "check your
  * inbox", or the UI flips to login and a later sign-in shows wrong-password.
@@ -303,8 +303,8 @@ export function classifySignUpResult(data) {
 }
 
 /**
- * True when the URL is an OAuth / magic-link / recovery return that Supabase
- * still needs to exchange (PKCE `code` or implicit `access_token` hash).
+ * True when the URL is an OAuth / magic-link / recovery return that the auth
+ * provider still needs to exchange (PKCE `code` or implicit `access_token` hash).
  * While this is true the login form must not flash — show a resolving state.
  */
 export function isAuthCallbackUrl(search = '', hash = '') {

@@ -141,13 +141,13 @@ const ACCESS_OPEN_PAGES = new Set([
 
 /**
  * Optimistic access hint. Every page used to stay behind the blank #accessGate
- * until Supabase answered the session + profile lookup (several round-trips to
+ * until the backend answered the session + profile lookup (several round-trips to
  * Tokyo), which is why switching to Reels felt like a multi-second wait.
  * After a verified "approved" result we remember the user id for a while; on
- * the next page load, if the same Supabase user is still signed in locally,
+ * the next page load, if the same Firebase user is still signed in locally,
  * the chrome is shown immediately and the real check still runs right after
  * (and re-locks / redirects if access was revoked). This is UI-only: data is
- * still protected by RLS and every loader still calls canUseSite().
+ * still protected by Firestore rules and every loader still calls canUseSite().
  */
 const ACCESS_HINT_KEY = 'senders_access_hint';
 const ACCESS_HINT_TTL_MS = 6 * 60 * 60 * 1000;

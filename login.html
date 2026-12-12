@@ -52,7 +52,7 @@
   <title data-i18n="meta.title.login">התחברות — Senders</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="preconnect" href="%VITE_SUPABASE_URL%" crossorigin />
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
   <!-- Fonts must never block first paint (a stalled fonts request = white screen on iPhone). -->
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@500;600;700&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@500;600;700&display=swap" /></noscript>
@@ -236,11 +236,12 @@
       consumeAuthRedirect,
       rememberAuthRedirect,
       isWaitingAccess,
-      isSupabaseMode,
+      isCloudMode,
+      onAuthChange,
+      completeRedirectSignIn,
       requestPasswordReset,
       updatePassword,
       resetLocalPassword,
-      supabase,
     } from './js/store.js';
     import { isAuthCallbackUrl } from './js/data-guards.js';
 
@@ -272,10 +273,35 @@
 
     initPasswordToggles();
 
+    // Firebase Auth error codes (auth/...) -> Hebrew.
+    const FIREBASE_AUTH_ERRORS = {
+      'auth/invalid-credential': 'אימייל או סיסמה שגויים',
+      'auth/invalid-login-credentials': 'אימייל או סיסמה שגויים',
+      'auth/wrong-password': 'אימייל או סיסמה שגויים',
+      'auth/user-not-found': 'אימייל או סיסמה שגויים',
+      'auth/email-already-in-use': 'כתובת האימייל כבר רשומה. התחברו או אפסו סיסמה.',
+      'auth/account-exists-with-different-credential': 'כתובת האימייל כבר רשומה בדרך התחברות אחרת. התחברו כמו בפעם הקודמת.',
+      'auth/weak-password': 'הסיסמה חלשה מדי. בחרו סיסמה ארוכה יותר',
+      'auth/password-does-not-meet-requirements': 'הסיסמה חלשה מדי. בחרו סיסמה ארוכה יותר',
+      'auth/invalid-email': 'כתובת האימייל אינה תקינה',
+      'auth/missing-password': 'נא להזין סיסמה',
+      'auth/too-many-requests': 'נשלחו יותר מדי בקשות. נסו שוב בעוד כמה דקות',
+      'auth/network-request-failed': 'לא מצליחים להתחבר לשרת. נסו שוב או השתמשו במצב מקומי',
+      'auth/user-disabled': 'החשבון הושבת. פנו למנהל.',
+      'auth/operation-not-allowed': 'שיטת ההתחברות הזו עדיין לא פעילה ב-Firebase (Authentication → Sign-in method).',
+      'auth/expired-action-code': 'קישור האיפוס פג או אינו תקין. בקשו קישור חדש',
+      'auth/invalid-action-code': 'קישור האיפוס פג או אינו תקין. בקשו קישור חדש',
+      'auth/popup-blocked': 'הדפדפן חסם את חלון ההתחברות. אפשרו חלונות קופצים ונסו שוב.',
+      'auth/unauthorized-domain': 'הדומיין הזה לא מורשה להתחברות. יש להוסיף אותו ב-Firebase → Authentication → Authorized domains.',
+      'auth/requires-recent-login': 'מסיבות אבטחה צריך להתחבר מחדש ואז לנסות שוב',
+    };
+
     function formatAuthError(err) {
       const raw = err?.message || err?.error_description || '';
       const msg = raw.toLowerCase();
       const name = String(err?.name || '');
+      const fbCode = String(err?.code || '');
+      if (FIREBASE_AUTH_ERRORS[fbCode]) return FIREBASE_AUTH_ERRORS[fbCode];
       if (
         name === 'AuthRetryableFetchError' ||
         (name === 'TypeError' && (msg.includes('fetch') || msg.includes('network'))) ||
@@ -289,7 +315,7 @@
         return 'לא מצליחים להתחבר לשרת. נסו שוב או השתמשו במצב מקומי';
       }
       if (msg.includes('email logins are disabled')) {
-        return 'התחברות באימייל וסיסמה כבויה ב-Supabase. השתמשו ב-Google, או הפעילו Email ב-Dashboard → Authentication → Providers.';
+        return 'התחברות באימייל וסיסמה כבויה. השתמשו ב-Google.';
       }
       if (
         msg.includes('user already registered') ||
@@ -336,7 +362,7 @@
         msg.includes('validation_failed') ||
         msg.includes('provider not enabled')
       ) {
-        return 'התחברות עם Google עדיין לא פעילה ב-Supabase. אחרי שמפעילים את Google ב-Providers זה יעבוד.';
+        return 'התחברות עם Google עדיין לא פעילה. נסו שוב מאוחר יותר.';
       }
       if (msg.includes('unable to validate email') || msg.includes('invalid email')) {
         return 'כתובת האימייל אינה תקינה';
@@ -359,9 +385,11 @@
     const queryRedirect = params.get('redirect') || params.get('next') || '';
     if (queryRedirect) rememberAuthRedirect(queryRedirect);
     let mode = params.get('mode') === 'signup' ? 'signup' : 'login';
-    const supabaseOn = isSupabaseMode();
+    const cloudOn = isCloudMode();
     const urlAuth = getAuthUrlParams();
-    let view = urlAuth.type === 'recovery' ? 'recovery' : 'auth';
+    // Firebase password-reset email (custom action URL = this page): ?mode=resetPassword&oobCode=...
+    const resetCode = params.get('mode') === 'resetPassword' ? String(params.get('oobCode') || '') : '';
+    let view = resetCode || urlAuth.type === 'recovery' ? 'recovery' : 'auth';
 
     const tabs = document.querySelectorAll('.auth-tab');
     const nameGroup = document.getElementById('nameGroup');
@@ -429,7 +457,7 @@
       showView('forgot');
       const forgotEmail = document.querySelector('#forgotForm [name="email"]');
       if (forgotEmail) forgotEmail.value = email;
-      if (supabaseOn) {
+      if (cloudOn) {
         localResetFields.hidden = true;
         forgotDesc.textContent = t('login.forgotCloud');
         forgotSubmitBtn.textContent = t('login.sendReset');
@@ -444,7 +472,7 @@
       }
     }
 
-    if (supabaseOn) {
+    if (cloudOn) {
       // Website: Google always (OAuth redirect). iOS/Android app: native Google only once its client
       // ids are configured; Sign in with Apple in the iOS app (docs/native-apps.md "Sign-in").
       const showApple = appleSignInAvailable();
@@ -453,12 +481,6 @@
       googleSignInAvailable().then((showGoogle) => {
         document.getElementById('googleBtn').hidden = !showGoogle;
         if (showGoogle) document.getElementById('authDivider').hidden = false;
-      });
-      supabase.auth.onAuthStateChange((event) => {
-        if (event === 'PASSWORD_RECOVERY') {
-          setAuthResolving(false);
-          showView('recovery');
-        }
       });
     }
 
@@ -527,23 +549,24 @@
       });
     }
 
-    if (supabaseOn) {
+    if (cloudOn) {
       try {
-        supabase.auth.onAuthStateChange((event, session) => {
-          if (view === 'recovery' || event === 'PASSWORD_RECOVERY') return;
-          if (!session?.user) return;
-          if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') {
-            if (hasAuthCallback || authCard?.classList.contains('is-resolving')) {
-              goAfterAuth();
-            }
-          }
+        onAuthChange((user) => {
+          if (view === 'recovery' || !user) return;
+          if (hasAuthCallback || authCard?.classList.contains('is-resolving')) goAfterAuth();
         });
       } catch {
         /* ignore */
       }
+      // Website: finish a signInWithRedirect (popup blocked) that came back to this page.
+      if (view !== 'recovery') {
+        completeRedirectSignIn().then((done) => {
+          if (done) goAfterAuth();
+        });
+      }
     }
 
-    if (hasAuthCallback && supabaseOn && view !== 'recovery') {
+    if (hasAuthCallback && cloudOn && view !== 'recovery') {
       setAuthResolving(true, 'מתחבר…');
       waitForSession().then((s) => {
         if (s?.user) {
@@ -590,9 +613,9 @@
       setAuthResolving(true, label);
       try {
         const result = await fn(queryRedirect || 'index.html');
-        // Website: the browser navigates away (OAuth redirect). App: the session exists now; new
-        // accounts go to waiting.html like every other sign-in (goAfterAuth).
-        if (result?.native) goAfterAuth();
+        // Website popup / app: the session exists now; new accounts go to waiting.html like every
+        // other sign-in (goAfterAuth). Website redirect fallback: the browser navigates away.
+        if (result?.native || result?.signedIn) goAfterAuth();
       } catch (err) {
         setAuthResolving(false);
         showView('auth');
@@ -648,7 +671,7 @@
       const email = String(fd.get('email') || '').trim();
       forgotSubmitBtn.disabled = true;
       try {
-        if (supabaseOn) {
+        if (cloudOn) {
           await requestPasswordReset(email);
           showMessage(formInfo, 'אם האימייל קיים במערכת, שלחנו קישור לאיפוס סיסמה. בדקו את תיבת הדואר.');
         } else {
@@ -672,9 +695,16 @@
       const confirm = String(fd.get('confirmPassword') || '');
       try {
         if (password !== confirm) throw new Error('הסיסמאות אינן תואמות');
-        await updatePassword(password);
+        await updatePassword(password, resetCode);
+        window.history.replaceState({}, document.title, window.location.pathname);
+        if (resetCode) {
+          // Firebase does not sign in after a reset: back to the login form with a note.
+          showView('auth');
+          setMode('login');
+          showMessage(formInfo, 'הסיסמה עודכנה. התחברו עם הסיסמה החדשה.');
+          return;
+        }
         showMessage(formInfo, 'הסיסמה עודכנה. מעבירים אתכם…');
-        window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
         goAfterAuth();
       } catch (err) {
         showMessage(formError, formatAuthError(err));
@@ -685,7 +715,7 @@
   <script>
     /* Boot failsafe: if the app has not finished starting after 6s (script
        blocked, network stall, unexpected error), show a reload option instead
-       of an empty screen. Access control is unchanged (gate stays; RLS rules). */
+       of an empty screen. Access control is unchanged (gate stays; Firestore rules). */
     (function () {
       setTimeout(function () {
         if (window.__sendersBooted || document.getElementById('bootFailsafe')) return;

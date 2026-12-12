@@ -84,8 +84,11 @@ export async function initPush({ userId, sendToken }) {
   }
 }
 
-/** Sign-out: forget this device for the account (row in push_tokens, RLS owner-only). */
-export async function unregisterPushToken(supabase) {
+/**
+ * Sign-out: forget this device for the account. `forget(token)` deletes push_tokens/{sha256(token)}
+ * (Firestore rules: owner-only delete); see forgetPushToken in js/store.js.
+ */
+export async function unregisterPushToken(forget) {
   let fcmToken = '';
   try {
     fcmToken = localStorage.getItem(`${TOKEN_KEY}_fcm`) || '';
@@ -93,8 +96,8 @@ export async function unregisterPushToken(supabase) {
   } catch {
     /* ignore */
   }
-  if (supabase && fcmToken) {
-    await supabase.from('push_tokens').delete().eq('token', fcmToken);
+  if (typeof forget === 'function' && fcmToken) {
+    await forget(fcmToken).catch(() => {});
   }
   try {
     await PushNotifications.unregister();

@@ -33,7 +33,6 @@
     "@capacitor/ios": "^9.2.0",
     "@capacitor/push-notifications": "^9.0.2",
     "@capgo/capacitor-social-login": "^9.0.2",
-    "@supabase/supabase-js": "^2.110.2",
     "firebase": "^13.5.0",
     "jose": "^6.3.1",
     "leaflet": "^1.9.4"

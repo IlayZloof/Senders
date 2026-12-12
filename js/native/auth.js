@@ -1,15 +1,16 @@
 /**
  * Native Google and Sign in with Apple for the iOS/Android app (docs/native-apps.md "Sign-in").
- * Supabase's OAuth redirect cannot come back into a Capacitor WebView, so the OS sign-in
- * (@capgo/capacitor-social-login) returns an ID token and supabase-js signs in with it
- * (auth.signInWithIdToken). Same pattern as the Freestyle app (there with Firebase).
+ * A web OAuth redirect cannot come back into a Capacitor WebView, so the OS sign-in
+ * (@capgo/capacitor-social-login) returns an ID token and Firebase signs in with it
+ * (signInWithCredential in js/store.js). Same pattern as the Freestyle app.
  *
- * Nonce: a random raw nonce; its SHA-256 (hex) goes to Google/Apple, which put it in the ID token;
- * the raw nonce goes to Supabase, which hashes it and compares.
+ * Nonce (Apple): a random raw nonce; its SHA-256 (hex) goes to Apple, which puts it in the ID token;
+ * the raw nonce goes to Firebase in the credential, which hashes it and compares.
  *
  * Only loaded with a dynamic import() when isNative(): the website never runs it.
  */
 import { SocialLogin } from '@capgo/capacitor-social-login';
+import { GoogleAuthProvider, OAuthProvider } from 'firebase/auth';
 import { nativePlatform } from './platform.js';
 
 const configured = (v) => {
@@ -81,33 +82,30 @@ function initialize() {
   return ready;
 }
 
-/** Native Google account picker -> Supabase session. */
-export async function nativeGoogleSignIn(supabase) {
+/** Native Google account picker -> Firebase credential. */
+export async function googleCredential() {
   if (!nativeGoogleConfig()) throw coded('native_google_not_configured');
-  let token;
-  const rawNonce = randomNonce();
+  let result;
   try {
     await initialize();
-    const { result } = await SocialLogin.login({
+    ({ result } = await SocialLogin.login({
       provider: 'google',
-      options: { forcePrompt: true, nonce: await sha256Hex(rawNonce) },
-    });
+      options: { forcePrompt: true },
+    }));
     if (result?.responseType && result.responseType !== 'online') throw coded('native_missing_id_token');
-    token = result?.idToken;
-    if (!token) throw coded('native_missing_id_token');
+    if (!result?.idToken) throw coded('native_missing_id_token');
   } catch (err) {
     throw mapError(err);
   }
-  const { data, error } = await supabase.auth.signInWithIdToken({ provider: 'google', token, nonce: rawNonce });
-  if (error) throw error;
-  return data;
+  return GoogleAuthProvider.credential(result.idToken, result.accessToken?.token || result.accessToken || null);
 }
 
 /**
- * Sign in with Apple (iOS) -> Supabase session. Apple sends the user's name only on the very first
+ * Sign in with Apple (iOS) -> Firebase credential. Apple sends the user's name only on the very first
  * sign-in and never in the ID token, so it is returned for the caller to store on the profile.
+ * authorizationCode is used by account deletion to revoke the Apple token (revokeAccessToken).
  */
-export async function nativeAppleSignIn(supabase) {
+export async function appleCredential() {
   if (!nativeAppleAvailable()) throw coded('native_apple_unavailable');
   const rawNonce = randomNonce();
   let result;
@@ -121,10 +119,9 @@ export async function nativeAppleSignIn(supabase) {
   } catch (err) {
     throw mapError(err);
   }
-  const { data, error } = await supabase.auth.signInWithIdToken({ provider: 'apple', token: result.idToken, nonce: rawNonce });
-  if (error) throw error;
+  const credential = new OAuthProvider('apple.com').credential({ idToken: result.idToken, rawNonce });
   const name = [result.profile?.givenName, result.profile?.familyName].filter(Boolean).join(' ').trim();
-  return { ...data, appleName: name };
+  return { credential, name, authorizationCode: result.authorizationCode || '' };
 }
 
 /** Forget the native Google session so the next sign-in shows the account picker. */

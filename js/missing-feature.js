@@ -1,5 +1,5 @@
 // Generic reporter for "feature's DB table/RPC/column is missing" errors.
-// Any Supabase error classified as missing-schema is logged once, clearly,
+// Any Firestore error classified as missing-schema (e.g. a missing composite index) is logged once, clearly,
 // with the object name and the migration hint (docs/LESSONS.md).
 const reported = new Set();
 
@@ -22,7 +22,7 @@ export function reportMissingSchema(err, kind = 'table') {
   try {
     console.error(
       `[Senders] Missing DB ${kind} "${name}" (code ${err?.code || 'n/a'}). ` +
-        'The feature using it is disabled until the matching supabase/migrations file is applied.',
+        'The feature using it is disabled until firestore.indexes.json / firestore.rules are deployed (npm run deploy-rules).',
       err
     );
   } catch {
