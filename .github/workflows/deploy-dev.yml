@@ -1,8 +1,14 @@
 name: Deploy preview (senders-dev)
 
-# Preview deploy: every push to dev builds the site and deploys it to a
-# separate Worker, senders-dev, so changes can be checked on a phone before
-# "promote". Uses the same live Supabase project. Production is untouched.
+# Preview deploy: every push to dev builds the site with config/dev.env and deploys the senders-dev
+# Worker (wrangler env "dev": its own FIREBASE_PROJECT_ID and R2 senders-media-dev), so changes can
+# be checked on a phone before "promote". Production is untouched.
+#
+# The dev Firebase project does not exist yet: while config/dev.env holds __MISSING_DEV_FIREBASE_*
+# placeholders this workflow skips with a warning. It never falls back to the prod project.
+#
+# Secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID. Rules: repo variable
+# DEPLOY_FIRESTORE_RULES_DEV=true + secret FIREBASE_SERVICE_ACCOUNT_DEV (opt-in, like Freestyle).
 on:
   push:
     branches: [dev]
@@ -16,7 +22,28 @@ permissions:
   contents: read
 
 jobs:
+  config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      firebase_ok: ${{ steps.check.outputs.firebase_ok }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            config
+            scripts/firebase-config-status.mjs
+          sparse-checkout-cone-mode: false
+      - id: check
+        run: |
+          node scripts/firebase-config-status.mjs dev | tee -a "$GITHUB_OUTPUT"
+          if ! grep -q '^firebase_ok=true$' "$GITHUB_OUTPUT"; then
+            echo "::warning title=Preview deploy skipped::config/dev.env Firebase values are placeholders. Create the dev Firebase project, fill config/dev.env and .firebaserc, set FIREBASE_PROJECT_ID in wrangler.jsonc env.dev."
+          fi
+
   deploy:
+    needs: config
+    if: needs.config.outputs.firebase_ok == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -33,28 +60,38 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Write .env.local from repo secrets (public values only)
-        env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
-          VITE_ADMIN_EMAIL: ${{ secrets.VITE_ADMIN_EMAIL }}
-        run: |
-          {
-            echo "VITE_SUPABASE_URL=$VITE_SUPABASE_URL"
-            echo "VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_ANON_KEY"
-            echo "VITE_ADMIN_EMAIL=$VITE_ADMIN_EMAIL"
-          } > .env.local
-
-      # --mode dev: config/dev.env (VITE_NOINDEX=true keeps the preview out of search engines).
-      - name: Build (vite build --mode dev)
+      # Tests + vite build --mode dev (config/dev.env; VITE_NOINDEX=true keeps the preview out of search engines).
+      - name: Build (npm run build:dev)
         run: npm run build:dev
+
+      - name: Check the bundle (no secrets, dev project only)
+        run: node scripts/check-env-bundle.mjs dev --allow-placeholders
 
       - name: Show version being deployed
         run: cat dist/version.json
 
-      - name: Deploy Worker senders-dev
+      - name: Deploy Worker senders-dev (wrangler env dev)
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy --config wrangler.jsonc --no-autoconfig --name senders-dev
+          command: deploy --config wrangler.jsonc --no-autoconfig --env dev
+
+  firestore-rules:
+    if: vars.DEPLOY_FIRESTORE_RULES_DEV == 'true' && needs.config.outputs.firebase_ok == 'true'
+    needs: [config, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: preview
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Deploy firestore.rules + indexes to the dev project (Firebase Rules / Firestore Admin REST API)
+        env:
+          SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_DEV }}
+        run: |
+          if [ -z "$SA_JSON" ]; then echo "::warning title=Rules not deployed::FIREBASE_SERVICE_ACCOUNT_DEV not set"; exit 0; fi
+          node scripts/deploy-firestore-rules.mjs --project dev

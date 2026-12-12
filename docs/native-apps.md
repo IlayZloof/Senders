@@ -1,8 +1,14 @@
-# iOS and Android apps (Capacitor)
+# Senders: website, iOS and Android apps (Firebase + Cloudflare)
 
 Senders ships as a website (Cloudflare Worker + static assets) and as iOS/Android apps built with
-Capacitor 9 from the same Vite build. Freestyle (`fs-admin`) uses the same structure and CI, and this
-setup follows it.
+Capacitor 9 from the same Vite build. The backend is the same as Freestyle (`fs-admin`):
+
+- **Firebase Auth**: email/password, Google, Apple.
+- **Firestore**, guarded by `firestore.rules`.
+- A **Cloudflare Worker** for privileged actions, using the Firebase Admin REST APIs with a service account.
+- **Cloudflare R2** for media (videos and avatars).
+
+Supabase is no longer used. `migration/` holds the one-time move and the old SQL for reference.
 
 | | dev | prod |
 |---|---|---|
@@ -11,203 +17,249 @@ setup follows it.
 | App name | Senders Dev | Senders |
 | Web config | `config/dev.env` | `config/prod.env` |
 | App origin (`VITE_APP_ORIGIN`) | https://dev.senders.aviz.co.il | https://senders.aviz.co.il |
-| Worker today | senders-dev.ilay-zloof.workers.dev | senders-ops.ilay-zloof.workers.dev |
+| Worker today | senders-dev.ilay-zloof.workers.dev (`wrangler --env dev`) | senders-ops.ilay-zloof.workers.dev |
+| Firebase project | **does not exist yet** (`__MISSING_DEV_FIREBASE_*__` placeholders) | `senders-aviz` (number / sender id `249607581768`) |
+| R2 bucket (binding `MEDIA`) | `senders-media-dev` (**to create**) | `senders-media-prod` (**to create**) |
 | Search engines | noindex | indexable (except private pages) |
-| Supabase | dev project (**does not exist yet**, placeholders) | current project (values only in GitHub secrets) |
+
+**Dev never falls back to prod.**
+
+- The dev web deploy and the dev app builds skip with a warning while `config/dev.env` holds placeholders.
+- The dev Worker answers `503 project_not_configured` until `FIREBASE_PROJECT_ID` is set in `wrangler.jsonc` `env.dev`.
+- The Worker also refuses a service account whose `project_id` differs from `FIREBASE_PROJECT_ID`
+  (`503 project_mismatch`).
 
 ## Architecture
 
+```
+ browser / Capacitor app
+   │  Firebase JS SDK 13 (js/firebase.js)      ─────────►  Firebase Auth (ID tokens)
+   │  Firestore reads + owner writes            ─────────►  Firestore (firestore.rules)
+   │  fetch /api/* with "Authorization: Bearer <Firebase ID token>"
+   ▼
+ Cloudflare Worker (worker.js, server/*.js)
+   ├─ verifies the ID token (jose, securetoken JWKS, aud/iss = FIREBASE_PROJECT_ID)
+   ├─ Firestore / Identity Toolkit REST with FIREBASE_SERVICE_ACCOUNT_JSON (rules do not apply)
+   ├─ R2 binding MEDIA: PUT /api/media/upload, GET/HEAD /media/<key> (Range, ETag)
+   └─ push: FCM HTTP v1 (Android) + direct APNs (iOS)
+```
+
 - **Web bundle in the app.** `vite build --mode dev|prod`, then `scripts/prepare-native-web.mjs` copies
-  `dist/` to `native-web/` (Capacitor `webDir`). It leaves out the service worker, the manifest,
-  `_headers`, `_redirects` and source maps, and downscales the spot and hero photos to a maximum edge of 1600 px (about 88 → 21 MB).
-  It fails above 60 MB.
+  `dist/` to `native-web/` (Capacitor `webDir`).
+  - It leaves out the service worker, the manifest, `_headers`, `_redirects` and source maps.
+  - It downscales the spot and hero photos to a maximum edge of 1600 px.
+  - It fails above 60 MB.
 - **Pages** are loaded from `capacitor://localhost` (iOS) or `https://localhost` (Android), so links
-  must use explicit `.html` paths. `js/native/platform.js`: `isNative()`, `apiUrl(path)` (the app
-  calls the Worker at `VITE_APP_ORIGIN`; the web uses relative paths) and `publicUrl(path)` (share links
-  and the password-reset redirect).
-- **Worker CORS** (`worker.js`): the authenticated `/api/*` endpoints allow only `DEFAULT_ALLOWED_ORIGINS`
-  (the Capacitor origins, localhost, both domains and both workers.dev hosts) plus the Worker var
-  `ALLOWED_ORIGINS` (comma separated). `/api/resolve-maps-url` stays `*`.
-- **Service worker** is not registered in the app (`registerServiceWorker` returns early when native).
+  must use explicit `.html` paths. `js/native/platform.js` provides:
+  - `isNative()`;
+  - `apiUrl(path)`: the app calls the Worker at `VITE_APP_ORIGIN`;
+  - `publicUrl(path)`.
+- **Worker CORS** (`worker.js`): `/api/*` allows `DEFAULT_ALLOWED_ORIGINS` (the Capacitor origins, localhost,
+  both domains, the workers.dev hosts) plus the Worker var `ALLOWED_ORIGINS`. Methods: GET, POST, PUT, OPTIONS.
+- **Local mode.** Without a usable Firebase config (dev today), the client runs on localStorage only,
+  as before (`readFirebaseConfig()` returns null).
+
+### Data model (Firestore)
+
+Field names stay snake_case, like the old Supabase columns. Timestamps are written with
+`serverTimestamp()` (the rules check `== request.time`), and the client reads them back as ISO strings.
+
+| Collection | Doc id | Who writes | Who reads |
+|---|---|---|---|
+| `profiles/{uid}` `{display_name, bio, avatar_url, status, is_admin, created_at}` | uid | create: self as `pending`. Update: own name/bio/avatar only. `status` / `is_admin`: Worker | signed-in users |
+| `profiles/{uid}/private/authority` `{role: admin\|superadmin}` | `authority` | **Worker only** | owner, admins |
+| `accounts/{uid}` `{email, created_at, last_login_at}` | uid | self (email must equal the token's email), Worker | owner, admins |
+| `spots` | spot id | approved users create `pending`; admins anything; approve/reject via Worker (push) | approved users see `approved`; the creator and admins see all |
+| `admin_notifications` | random | approved users create | admins |
+| `experiences`, `jumps`, `spot_posts` (photo ≤ 700 KB), `meetups` | random | approved owner; owner/admin delete | approved users |
+| `jump_videos` | uuid | **Worker** (`/api/reels/publish`, `/api/reels/delete`); owner/admin may edit caption/spot | approved users |
+| `jump_video_comments` | uuid | **Worker** (`/api/reels/comment`, pushes the owner); owner/admin delete | approved users |
+| `jump_video_likes`, `jump_video_saves` | `${video_id}_${uid}` | self (approved) | likes: approved users; saves: owner |
+| `reports` | random | any signed-in user creates `open`; admins resolve | reporter, admins |
+| `user_blocks` | `${me}_${blocked}` | self | self |
+| `invitations`, `audit_log` | random | admins (the Worker also writes audit entries) | admins |
+| `push_tokens` | sha256(token) | **Worker only** (`/api/push/register`); owner may delete | owner |
+
+**Accounts and roles:**
+
+- New accounts are `pending`. They only see `waiting.html` until an admin approves them; "approved" = `status == 'active'`.
+- `OWNER_EMAILS` (Worker var, verified email) are always `superadmin`.
+- The admin role exists only in `private/authority`. `profiles.is_admin` is a display mirror that only the Worker writes.
+
+Indexes: `firestore.indexes.json` (`jump_videos` and `jump_video_saves` by `user_id` + `created_at desc`).
+
+Rules tests: `npm run test:rules`. It starts the Firestore emulator jar directly (Java 21) and runs
+`tests/rules/*.emulator.test.js` with `@firebase/rules-unit-testing`.
+
+### Worker API (`server/`)
+
+| Route | Auth | What |
+|---|---|---|
+| `GET /api/health` | — | `{backend, media, project}` |
+| `POST /api/account/bootstrap` | ID token | Creates the `pending` profile + `accounts` doc; owners become active superadmins; marks invitations used |
+| `POST /api/account/delete` `{confirm:"DELETE"}` | ID token | Deletes all of the user's data, their R2 files and the Auth user; `409 last_admin` |
+| `PUT /api/media/upload?kind=video\|avatar` | approved | Streams the body into R2 (`videos/<uid>/<uuid>.<ext>` ≤ 40 MB, `avatars/<uid>/…` ≤ 2 MB) |
+| `POST /api/media/discard` `{key}` | owner | Removes an upload that was never published |
+| `POST /api/reels/publish` `{key, spot_id, spot_name, caption}` | approved | Writes `jump_videos/{id}` after `HEAD` of the object |
+| `POST /api/reels/delete` `{id}` | owner/admin | Deletes the reel + comments/likes/saves + the R2 file |
+| `POST /api/reels/comment` `{video_id, text}` | approved | Writes the comment and pushes the reel's owner |
+| `POST /api/admin/users/status` `{user_id, status}` | admin | approve / disable (push on approve, audit, last-admin guard) |
+| `POST /api/admin/users/role` `{user_id, admin}` | admin | `private/authority` + mirror, audit |
+| `POST /api/admin/users/delete` `{user_id}` | admin | Same deletion as account delete, audited |
+| `POST /api/admin/spots/moderate` `{spot_id, action}` | admin | `approved` / `rejected`, push to the creator, audit |
+| `POST /api/push/register` | ID token | `push_tokens/{sha256}` |
+| `POST /api/push/send` | admin or `x-push-secret` | Manual send |
+| `GET/HEAD /media/<key>` | public | R2 read with Range (206), ETag/304, immutable caching |
 
 ### Files
 
 | Path | What |
 |---|---|
-| `capacitor.config.ts` | `SENDERS_ENV=dev|prod` picks the app id and name; plugin config |
-| `config/dev.env`, `config/prod.env` | Public build config per environment (`VITE_*`). Placeholders `__MISSING_*__` |
-| `vite.config.js` | Loads `config/<env>.env` by mode; robots/noindex plugin; page inputs |
-| `scripts/check-env-bundle.mjs` | Fails on secrets in the bundle, on values of the other environment, and (release) on placeholders |
-| `scripts/prepare-native-web.mjs` | `dist` → `native-web` |
-| `scripts/ios-env-xcconfig.mjs` | Writes `ios/App/Config/Env.xcconfig` (bundle id, name, Google URL scheme) |
-| `scripts/android-version.mjs` | versionCode from the CI run number |
-| `scripts/native-assets.mjs` | Icons and splash screens from `public/icons/icon-512.png` |
-| `js/native/*.js` | Platform helpers, native sign-in, push |
-| `server/*.js` | Worker API: account deletion, push, Supabase/FCM helpers |
+| `capacitor.config.ts` | `SENDERS_ENV=dev\|prod` picks the app id and name; plugin config |
+| `config/dev.env`, `config/prod.env` | Public build config per environment (`VITE_*`, including the Firebase web config). Placeholders `__MISSING_*__` |
+| `.firebaserc`, `firebase.json`, `firestore.rules`, `firestore.indexes.json` | Firebase project aliases (`prod` = senders-aviz, `dev` = placeholder), rules, indexes, emulator ports |
+| `js/firebase.js` | Firebase app/auth/db init (IndexedDB persistence in the app), emulator switch `VITE_FIREBASE_EMULATOR=1` |
+| `js/store.js` | Data layer: Firestore + Worker calls (local-mode fallback) |
+| `js/native/*.js` | Platform helpers, native sign-in (credentials for `signInWithCredential`), push |
+| `server/*.js`, `worker.js`, `wrangler.jsonc` | Worker: auth, Firestore REST, R2 media, admin/reels/account/push |
+| `scripts/deploy-firestore-rules.mjs` | Deploys rules + indexes via REST (`npm run deploy-rules -- --project prod`), same as Freestyle |
+| `scripts/test-rules.mjs` | Emulator + rules tests |
+| `scripts/firebase-config-status.mjs` | Is `config/<env>.env` complete? (CI uses it to skip dev) |
+| `scripts/check-env-bundle.mjs` | Fails on secrets in the bundle, on the other environment's values, and (release) on placeholders |
+| `scripts/prepare-native-web.mjs`, `ios-env-xcconfig.mjs`, `android-version.mjs`, `native-assets.mjs` | App build helpers |
+| `migration/` | One-time Supabase → Firebase/R2 script + runbook (`migration/README.md`), old SQL |
 | `ios/App/fastlane`, `ios/App/Gemfile` | TestFlight lane |
-| `.github/workflows/android-release.yml`, `ios-release.yml` | Store pipelines |
 
 ## Environments and config
 
 `vite` / `--mode dev` → `config/dev.env`; `vite build` / `--mode prod` → `config/prod.env`. Priority
-(highest first): real environment variables, root `.env*` files (the web deploy workflows write
-`.env.local` from secrets), `config/<env>.env`. In the client, values shaped like `__NAME__` count as
-unset (`configured()` in `js/store.js`).
-
-Supabase per environment:
-
-- **prod** = project `rtaqgkaobhecupjzxdex` (`https://rtaqgkaobhecupjzxdex.supabase.co`, in `config/prod.env`).
-  The existing unsuffixed GitHub secrets `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` are the prod values. The
-  web deploys and the prod (`main`) native builds use them. There are no `_PROD` Supabase secrets.
-- **dev** = a separate project that does not exist yet (placeholders in `config/dev.env`). Dev native builds
-  use only `VITE_SUPABASE_URL_DEV` / `VITE_SUPABASE_ANON_KEY_DEV`. If either is missing, the Android/iOS
-  release workflows **skip the dev build with a warning**. A dev app never silently talks to the prod
-  project. The dev **web** deploy (`deploy-dev.yml`) is unchanged: it still builds with the unsuffixed
-  (prod) secrets until the dev project exists.
+(highest first): real environment variables, root `.env*` files, `config/<env>.env`. In the client,
+values shaped like `__NAME__` count as unset (`configured()` in `js/firebase.js`).
 
 | Key | Meaning |
 |---|---|
 | `VITE_ENV` | `dev` / `prod` |
-| `VITE_APP_ORIGIN` | Public origin: API base in the app, share links, reset redirect |
-| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Public Supabase config (anon key only) |
-| `VITE_ADMIN_EMAIL` | Existing admin email check |
-| `VITE_GOOGLE_WEB_CLIENT_ID` | Google OAuth **Web** client (native Google sign-in on both platforms; Supabase audience) |
+| `VITE_APP_ORIGIN` | Public origin: API base in the app, share links, reset continue URL |
+| `VITE_FIREBASE_API_KEY`, `_AUTH_DOMAIN`, `_PROJECT_ID`, `_STORAGE_BUCKET`, `_MESSAGING_SENDER_ID`, `_APP_ID` | Public Firebase **web** config (not secrets; protected by rules + authorized domains) |
+| `VITE_ADMIN_EMAIL` | Owner email (UI hint only; the Worker's `OWNER_EMAILS` is what counts) |
+| `VITE_GOOGLE_WEB_CLIENT_ID` | Google OAuth **Web** client of the Firebase project (native Google sign-in on both platforms) |
 | `VITE_GOOGLE_IOS_CLIENT_ID` | Google OAuth **iOS** client (iOS sign-in + URL scheme) |
-| `VITE_APPLE_WEB_ENABLED` | Optional; `true` shows Sign in with Apple on the website (needs the Apple Services ID in Supabase) |
-| `VITE_PUSH_ENABLED` | `true` only in builds that include the Firebase config (CI sets it) |
+| `VITE_APPLE_WEB_ENABLED` | `true` shows Sign in with Apple on the website (needs the Apple provider's Services ID in Firebase) |
+| `VITE_PUSH_ENABLED` | `true` only in builds that include the Firebase app config (CI sets it) |
 | `VITE_SUPPORT_EMAIL` | Support address on the legal pages (`__SUPPORT_EMAIL__` until chosen) |
 | `VITE_NOINDEX` | `true` (dev) keeps noindex; `false` (prod) makes public pages indexable |
 
-Never put service-role keys, the Firebase service account, push secrets or signing material in
-`config/*.env`. The bundle check fails if they show up.
+Never put service-account JSON, private keys (APNs `.p8`), R2 S3 keys, push secrets or signing
+material in `config/*.env`. `check-env-bundle` fails if they reach the bundle.
+
+**Dev project not created yet.** The GitHub secrets `GOOGLE_SERVICES_JSON_DEV` /
+`GOOGLE_SERVICE_INFO_PLIST_DEV` (`google-services.json` / `GoogleService-Info.plist` for the `.dev` apps)
+currently point at **senders-aviz**. Once the dev Firebase project exists, do these together:
+
+- regenerate both files from it;
+- fill `config/dev.env`;
+- set the `dev` alias in `.firebaserc`;
+- set `FIREBASE_PROJECT_ID` in `wrangler.jsonc` `env.dev`.
+
+CI compares both files with `config/<env>.env` and warns on a mismatch.
 
 ### Local builds
 
 ```sh
+npm test                               # unit + Worker tests (rules tests skip without the emulator)
+JAVA_HOME=<jdk21> npm run test:rules   # Firestore emulator + rules tests
 npm run build:dev                      # tests + vite build --mode dev
 npm run check-env-bundle -- dev --allow-placeholders
 npm run native:dev                     # build:dev + native-web + Env.xcconfig + cap sync (dev ids)
 npm run native:prod                    # same for prod
 # Android (JDK 21, SDK platform 37): cd android && ./gradlew assembleDebug
 # iOS (macOS + Xcode 26.6): npx cap open ios
-npm run native:assets                  # regenerate icons/splash (needs sharp)
 ```
 
-## Sign-in (Google, Apple, email)
+## Sign-in (Firebase Auth: email, Google, Apple)
 
-- **Native**: `@capgo/capacitor-social-login` returns an ID token, then
-  `supabase.auth.signInWithIdToken`. Google uses a nonce: the provider gets the SHA-256 hex and Supabase gets the raw value.
-  Apple is iOS only. The Apple name is saved to the profile on the first sign-in if the profile still has a generated name.
-- **Web**: unchanged Supabase OAuth for Google; Apple only with `VITE_APPLE_WEB_ENABLED=true`.
-- New users still go to `waiting.html` (manual approval). The waiting screen works in the app and
-  also offers account deletion.
-- Email + password sign-in is unchanged.
+- **Native**: the same pattern as Freestyle.
+  - `@capgo/capacitor-social-login` returns an ID token.
+  - `js/native/auth.js` builds a Firebase credential: `GoogleAuthProvider.credential(idToken)` for Google, or
+    `OAuthProvider('apple.com').credential({idToken, rawNonce})` for Apple. Apple gets the SHA-256 of a random nonce.
+  - `signInWithCredential` signs in.
+  - Apple is iOS only. The Apple name is saved on the first sign-in if the profile still has a generated name.
+- **Web**: `signInWithPopup`, falling back to `signInWithRedirect` when the popup is blocked
+  (`completeRedirectSignIn()` on login.html). Apple only with `VITE_APPLE_WEB_ENABLED=true`.
+- **Email + password**: `createUserWithEmailAndPassword` / `signInWithEmailAndPassword`.
+  - Password reset is `sendPasswordResetEmail`, with continue URL `<origin>/login.html`.
+  - If the action URL in the Firebase templates is set to `https://<site>/login.html`, the reset happens in
+    the app's own form (`?mode=resetPassword&oobCode=`). Otherwise it happens on Firebase's hosted page.
+- **After any sign-in**, `/api/account/bootstrap` creates the `pending` profile. New users go to
+  `waiting.html` until approved.
 
-Setup (per Supabase project, dev and prod):
+Setup per Firebase project:
 
-1. Google Cloud (the project that owns the current Supabase Google client):
-   - Web client: the existing one used by the Supabase Google provider.
-   - iOS client for each bundle id.
-   - Android OAuth clients (package name + SHA-1 of the upload key **and** of the Play app-signing key).
-   Android needs only the Web client id in the app.
-2. Supabase → Auth → Providers → Google: add the iOS client ids (and the Web id) to **Authorized
-   Client IDs**. Keep the nonce check on.
-3. Supabase → Auth → Providers → Apple: enable, with client ids `co.aviz.senders` and
-   `co.aviz.senders.dev` (native). For the web, also add a Services ID and its key.
-4. Supabase → Auth → URL configuration: add `https://senders.aviz.co.il/**`,
-   `https://dev.senders.aviz.co.il/**` and the workers.dev hosts to the redirect URLs.
-5. Apple Developer: App IDs `co.aviz.senders` and `co.aviz.senders.dev` with **Sign in with Apple** and
-   **Push Notifications**.
+1. Authentication → Sign-in method:
+   - Enable Email/Password, Google and Apple.
+   - Apple: Services ID + key for the web. Native iOS needs only the bundle ids.
+2. Authentication → Settings → Authorized domains: the site domains and the workers.dev hosts.
+3. Google Cloud (same project):
+   - The Web client is created by Firebase. Its id is `VITE_GOOGLE_WEB_CLIENT_ID`.
+   - Create an iOS client per bundle id.
+   - Create Android clients (package + SHA-1 of the upload key **and** of the Play app-signing key).
+4. Apple Developer: App IDs `co.aviz.senders` and `co.aviz.senders.dev` with Sign in with Apple and Push: done.
 
 ## Account deletion (App Store 5.1.1(v), Google Play)
 
 - In the app: Profile → Edit profile → *Delete account*, or the waiting screen. The user types מחק/DELETE.
-- Worker `POST /api/account/delete` (user JWT, body `{confirm:"DELETE"}`):
-  1. deletes the user's storage files (their folder plus paths from `jump_videos`);
-  2. calls RPC `delete_account_data(uuid)` (migration 024, `service_role` only), which removes the rows and the auth user;
-  3. returns `409 last_admin` for the last active admin.
+- Apple accounts on iOS are first re-authenticated with Apple. The authorization code is revoked with
+  `revokeAccessToken` (the same as Freestyle), so the app disappears from the user's Apple ID settings.
+- Worker `POST /api/account/delete` (`server/account.js` `deleteUserData`):
+  - Deletes the user's R2 prefixes (`videos/<uid>/`, `avatars/<uid>/`).
+  - Deletes their reels with all comments/likes/saves, and their comments/likes/saves on other reels.
+  - Deletes their experiences, jumps, spot posts, meetups, push tokens, reports and blocks (both directions).
+  - Detaches shared records instead of deleting them: `spots.created_by`, notifications, invitations,
+    report reviewer/target and audit ids are set to null.
+  - Removes `private/authority`, `accounts` and `profiles`, then deletes the Firebase Auth user.
+  - The last active admin gets `409 last_admin`.
 - Public page: `/delete-account` (he) and `/en/delete-account`.
-- Follow-up: revoke the Apple refresh token on deletion (needs the Apple key in the Worker); not
-  implemented yet.
 
 ## Report, block, moderation (App Store 1.2)
 
-- Migration 025:
-  - tables `reports` and `user_blocks`;
-  - `is_blocked_by_me()`;
-  - restrictive "Hide blocked users" policies (admins exempt);
-  - owner/admin delete policies for comments and spot posts.
-- UI:
-  - Report buttons on videos (⋯ menu), comments, spot posts, community cards and profiles; Block/Unblock on profiles and videos.
-  - Admins see a moderation queue in `admin.html` with these actions:
-    - dismiss
-    - remove content
-    - ban (sets the user status to `disabled`)
+- Reports go to `reports` (create-only for users; admins resolve with `actioned` / `dismissed`).
+- Blocks are `user_blocks/{me}_{blocked}`. Blocked users' reels, comments and posts are filtered out on the client.
+- Admin moderation queue in `admin.html`: dismiss, remove content, ban (status `disabled` via the Worker).
 - The terms promise review within 24 h: someone has to watch the queue.
 
-## Push notifications (APNs + FCM)
+## Push notifications (FCM HTTP v1 + direct APNs)
 
-Design:
-
-- **Device**: `@capacitor/push-notifications` (`js/native/push.js`). Only when `VITE_PUSH_ENABLED=true` and
-  signed in.
-  - Android gets an FCM token. iOS gets an APNs token.
-  - The token goes to Worker `POST /api/push/register`.
-  - On sign-out the row is deleted and the device unregisters.
+- **Device**: `@capacitor/push-notifications` (`js/native/push.js`), active only when `VITE_PUSH_ENABLED=true` and the user is signed in.
+  - Android → FCM token. iOS → APNs token.
+  - Both go to `POST /api/push/register`, which stores `push_tokens/{sha256(token)}`.
+  - On sign-out the client deletes its doc and unregisters.
 - **Worker** (`server/push.js`, `server/fcm.js`, `server/apns.js`):
-  - iOS APNs tokens: when the `APNS_*` Worker secrets are set, they are stored raw and sent **directly via
-    APNs** (see below). Otherwise they are converted to FCM tokens with the Instance ID `batchImport` API;
-  - stores the tokens in `push_tokens` (migration 026; the owner can read and delete their rows);
-  - sends Android (and converted iOS) tokens with **FCM HTTP v1**, using an OAuth token signed from
-    `FIREBASE_SERVICE_ACCOUNT_JSON`, through the Firebase project in the `FIREBASE_PROJECT_ID` var
-    (`wrangler.jsonc`: `senders-aviz`);
-  - deletes dead tokens (FCM `UNREGISTERED`, APNs 410 / `BadDeviceToken` / `Unregistered`).
-  - Without the service account and without `APNS_*`, every send returns `{skipped:"push_not_configured"}`.
+  - iOS tokens are sent **directly via APNs** when `APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_KEY_P8` are set.
+    - Key id `MWRK5JWLRC`, team `6JUBUYK73K`. The `.p8` is held by DA.
+    - Otherwise iOS tokens are converted with the legacy IID `batchImport` (deprecated; may stop working).
+  - Android uses FCM HTTP v1 with an OAuth token from `FIREBASE_SERVICE_ACCOUNT_JSON`.
+  - Dead tokens are deleted.
+- **Triggers** (formerly Supabase webhooks) are direct calls in the Worker after the action:
+  - spot approved / rejected → creator;
+  - account approved → user;
+  - new reel comment → reel owner.
+- **Manual**: `POST /api/push/send` (admin token or `x-push-secret: PUSH_WEBHOOK_SECRET`).
+- **APNs needs HTTP/2.** Verify with a TestFlight build before relying on it.
+- `APNS_SANDBOX=true` only for Xcode debug builds.
+- **Android** needs `google-services.json` at build time; CI writes it from the secret.
+- **iOS** needs no Firebase SDK.
+  `@capacitor-firebase/messaging` 8.x cannot be resolved with Capacitor 9 SPM.
 
-> **Warning: the APNs → FCM conversion uses a legacy endpoint.** `https://iid.googleapis.com/iid/v1:batchImport`
-> belongs to the old Instance ID API. Google has deprecated most of the IID API, and this endpoint is not part
-> of the FCM HTTP v1 surface. It may already be unavailable for new projects, or it may be switched off without
-> notice. If iOS registration fails with `502 apns_import_failed`, use the fallback.
->
-> **Fallback: direct APNs** (implemented, `server/apns.js`). Set these three **Worker secrets**:
-> `APNS_KEY_ID` (key id of an APNs auth key, team 6JUBUYK73K), `APNS_TEAM_ID` (`6JUBUYK73K`) and `APNS_KEY_P8`
-> (the `.p8` contents, either PEM text or base64 of the file like `ASC_KEY_CONTENT`). Then:
-> - `/api/push/register` stores the raw APNs token and makes no IID call. The Firebase service account is not needed for iOS.
-> - Sends to iOS rows go to `api.push.apple.com` (`api.sandbox.push.apple.com` with `APNS_SANDBOX=true`).
->   They carry `apns-topic` = the row's `app_id`, and an ES256 provider JWT signed with WebCrypto and reused for 40 minutes.
-> - Android keeps using FCM.
-> - Tokens registered earlier through IID stay FCM tokens and keep going through FCM. After the switch,
->   devices re-register on next launch.
->
-> Not verified yet: APNs only accepts HTTP/2. Test it with a real device (TestFlight build + `POST
-> /api/push/send`) before relying on it, because a Worker subrequest may not negotiate HTTP/2 with Apple. If
-> Apple rejects the connection, the options are a small HTTP/2-capable relay or adding the Firebase iOS SDK
-> once a Capacitor 9-compatible plugin exists.
-- Why not `@capacitor-firebase/messaging`: its 8.x line pins capacitor-swift-pm 8 and cannot be resolved with
-  Capacitor 9 SPM. The iOS app therefore needs no Firebase SDK and no `GoogleService-Info.plist`. CI still accepts that
-  secret: it controls whether the iOS build turns push on, and it is placed beside the app for a later
-  SDK.
-- **Android** needs `google-services.json` in `android/app/` at build time. CI writes it from the secret.
-  `build.gradle` applies the plugin only when the file exists.
-- **Triggers** (`POST /api/push/webhook`, header `x-push-secret: <PUSH_WEBHOOK_SECRET>`): Supabase
-  Database Webhooks (Dashboard → Database → Webhooks, HTTP POST, add the header). Create these three per Supabase project:
-  1. `spots` UPDATE: status changed to approved or rejected → the spot's creator
-  2. `profiles` UPDATE: status changed to active → the approved user
-  3. `jump_video_comments` INSERT → the video's owner (not for their own comment)
-  They are not committed as SQL because the secret would end up in the repo.
-- **Manual send**: `POST /api/push/send` (admin JWT or `x-push-secret`) with
-  `{user_id|user_ids,title,body,url}`.
-- Notification URLs must be in-app relative paths (`safeUrl`, `safeTarget`).
-- Worker var `APNS_SANDBOX=true` only when testing Xcode debug builds; TestFlight and the App Store use production APNs.
-- Firebase project **`senders-aviz`** (project number / sender id `249607581768`) for both environments, with:
-  - Android apps `co.aviz.senders` and `co.aviz.senders.dev`;
-  - iOS apps for both bundle ids, with the APNs auth key (.p8, team 6JUBUYK73K) uploaded under Cloud Messaging
-    (only needed for the IID/FCM path);
-  - a service account with the *Firebase Cloud Messaging API Admin* role (its JSON goes into the Worker secret).
-- CI writes `android/app/google-services.json` from `GOOGLE_SERVICES_JSON_PROD|_DEV` and
-  `ios/App/App/GoogleService-Info.plist` from `GOOGLE_SERVICE_INFO_PLIST_PROD|_DEV` (base64; both files
-  are gitignored). It prints only match / NO MATCH for project `senders-aviz` / `249607581768` and the app's
-  package or bundle id, and warns on a mismatch.
+## Media (Cloudflare R2)
+
+- **Binding `MEDIA`**: `senders-media-prod` (prod) and `senders-media-dev` (`env.dev`). The Worker needs no R2 keys.
+- **Upload**: `PUT /api/media/upload?kind=video|avatar` with the ID token. The Worker chooses the key.
+  A reel is published only after the object exists (`/api/reels/publish`). Cancelled or failed publishes are discarded.
+- **Read**: `GET/HEAD /media/<key>` (public), served by the Worker with Range support (iOS video seeking),
+  ETag/304 and long-lived caching.
+  - The optional var `MEDIA_PUBLIC_BASE` (e.g. an R2 custom domain) changes the stored URLs.
+  - `run_worker_first` includes `/media/*`.
+- Spot-post photos stay data URLs in Firestore (≤ 700 KB, enforced by the rules).
 
 ## Legal and support pages
 
@@ -239,7 +291,7 @@ The support email is `VITE_SUPPORT_EMAIL` (placeholder `__SUPPORT_EMAIL__`). The
 - **prod**: the meta tag is removed except on private pages (admin, users, login, waiting, edit-profile, add-spot), the global
   X-Robots-Tag is dropped, and `robots.txt` disallows the private pages.
 
-`deploy-dev.yml` now builds with `npm run build:dev`. `deploy.yml` already builds prod (`vite build`).
+`deploy-dev.yml` builds with `npm run build:dev`, `deploy.yml` with `npm run build:prod`.
 
 **Note:** the production site was fully noindex before this change. The first prod deploy after merge makes it indexable.
 The prod workers.dev host would be indexed too until the custom domain is live.
@@ -258,31 +310,41 @@ Until then, set the repo **variables** `APP_ORIGIN_PROD` / `APP_ORIGIN_DEV` to t
 CI then builds the apps against them (`VITE_APP_ORIGIN`). Otherwise the app's API calls (account deletion, push
 registration, Maps link resolve) go to a domain that does not serve the Worker yet.
 
-## CI (store pipelines)
+## CI
 
-`android-release.yml` and `ios-release.yml`:
+**Web deploys** (`deploy.yml` on `main`, `deploy-dev.yml` on `dev`):
 
-- **Triggers**: push to `dev` (dev app) or `main` (prod app), plus manual dispatch. `paths-ignore` skips changes to docs, markdown,
-  `worker.js`, `server/`, `supabase/`, `wrangler.jsonc`, the deploy workflows and the other platform.
-- **Concurrency**: per platform and branch; a newer push cancels the running one.
-- **`config` job** checks which secrets exist (names only) and emits warnings:
-  - no Supabase values → no build (prod: `VITE_SUPABASE_ANON_KEY`; dev: the `_DEV` pair, never prod);
-  - no signing secrets → Android debug APK artifact only;
-  - no Play service account → no upload;
-  - no App Store Connect key → no macOS job;
-  - no Google client ids → build with Google sign-in hidden (`check-env-bundle --allow-placeholders`);
-  - no Firebase config → `VITE_PUSH_ENABLED=false`.
+1. `npm run build:<env>` (tests + `vite build --mode <env>`, using the committed `config/<env>.env`; no secrets).
+2. `check-env-bundle <env>`.
+3. Deploy the Worker. Prod uses `wrangler deploy`; dev uses `--env dev`.
+4. **Firestore rules + indexes** run as an opt-in job:
+   - It runs when the repo variable `DEPLOY_FIRESTORE_RULES_PROD` / `_DEV` is `true` and uses the secret
+     `FIREBASE_SERVICE_ACCOUNT_PROD` / `_DEV` (the same as Freestyle).
+   - Without the secret it only warns.
+   - `deploy-dev.yml` skips everything, with a warning, while `config/dev.env` has placeholders.
+
+**Store pipelines** (`android-release.yml`, `ios-release.yml`):
+
+- **Triggers**: push to `dev` (dev app) or `main` (prod app), plus manual dispatch.
+  - `paths-ignore` skips docs, markdown, `worker.js`, `server/`, `migration/`, the rules/indexes,
+    `wrangler.jsonc`, the deploy workflows and the other platform.
+- **`config` job** (no secrets needed for Firebase): `scripts/firebase-config-status.mjs <env>`.
+  - If `config/<env>.env` still has `__MISSING_` Firebase values → **no build**, with a warning. This is dev today, and it never falls back to prod.
+  - No signing secrets → Android debug APK only.
+  - No Play service account → no upload.
+  - No ASC key → no macOS job.
+  - No Google client ids → Google button hidden.
+  - No `GOOGLE_SERVICES_JSON_*` / `GOOGLE_SERVICE_INFO_PLIST_*` → `VITE_PUSH_ENABLED=false`.
+- **Firebase file check**: the decoded Firebase app files are compared with `config/<env>.env`
+  (project id + sender id) and the package / bundle id. Only match / NO MATCH is printed.
 - **Android**:
-  1. Node 24, JDK 21, SDK platform 37.
-  2. `bundleRelease` with `-PAPP_ID/-PAPP_LABEL/-PVERSION_CODE/-PVERSION_NAME`.
-  3. Upload to Play **internal** track, status completed.
-  4. The first upload of each package must be done by hand in Play Console.
+  1. Node 24, JDK 21, SDK 37.
+  2. `bundleRelease`.
+  3. Upload to the Play **internal** track. The first upload of each package is done by hand.
 - **iOS**:
-  1. The ubuntu `web` job builds and uploads `native-web`.
-  2. The `macos-26` job uses Xcode **26.6** (pinned) and runs `ios-env-xcconfig`, `cap sync ios`, then `bundle exec fastlane beta`.
-  3. fastlane uses automatic cloud signing with the ASC API key; build number = max(latest TestFlight + 1, run number).
-  4. The upload goes to internal TestFlight.
-  5. App Store Connect records for both bundle ids must exist first.
+  1. The ubuntu `web` job builds `native-web`.
+  2. The `macos-26` job uses Xcode **26.6** and runs `ios-env-xcconfig`, `cap sync ios`, then `fastlane beta`.
+  3. The build goes to internal TestFlight.
 - **Xcode pin**: from April 2027 App Store uploads need the iOS 27 SDK. Bump `runs-on` and the Xcode path then.
 
 ## Cloudflare token check
@@ -300,55 +362,51 @@ makes GET calls with `CLOUDFLARE_API_TOKEN` and prints PASS/FAIL with the HTTP s
 It never prints the token, ids or response bodies, and it never fails the run: the results are in the job
 summary. Edit permissions cannot be proven with read-only calls, so the check only covers reads.
 
-## Secrets and values still missing
+## Secrets and access
 
-None of these values are in the repo. "Where" = GitHub repo secrets unless noted.
+None of these values are in the repo. The Firebase **web** config is public and committed in `config/*.env`.
 
-**Already set in `IlayZloof/Senders`:**
-
-- Android signing and upload: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS` (`upload`), `ANDROID_KEY_PASSWORD`,
-  `ANDROID_STORE_PASSWORD`, `PLAY_SERVICE_ACCOUNT_JSON`.
-- App Store Connect: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENT` (base64 `.p8`, decoded like fs-admin).
-- Cloudflare: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`.
-- Web and prod apps: `VITE_ADMIN_EMAIL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (prod Supabase).
-
-Apple bundle ids `co.aviz.senders` / `co.aviz.senders.dev` already exist with Sign in with Apple and Push.
-`App.entitlements` has `aps-environment` and `com.apple.developer.applesignin`.
-
-| Name | What it is | Source | Where configured | Status |
+| Name | What | Source | Where configured | Status |
 |---|---|---|---|---|
-| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Prod Supabase URL + anon key | Supabase dashboard → API | GitHub secrets | **Already set** (prod values) |
-| `VITE_SUPABASE_URL_DEV`, `VITE_SUPABASE_ANON_KEY_DEV` | Dev Supabase project | New Supabase project (not created yet) | GitHub secrets; also the URL in `config/dev.env` | **Missing**: dev native builds are skipped until set |
-| `VITE_GOOGLE_WEB_CLIENT_ID_DEV/_PROD` | Google OAuth Web client id (public) | Google Cloud console (the client used by Supabase's Google provider) | GitHub secrets, or commit into `config/<env>.env` | Missing (optional: Google button hidden) |
-| `VITE_GOOGLE_IOS_CLIENT_ID_DEV/_PROD` | Google OAuth iOS client id (public) | Google Cloud console → new iOS client per bundle id | GitHub secrets, or `config/<env>.env` | Missing (optional) |
-| (Google Cloud) Android OAuth clients | Package + SHA-1 (upload key and Play app signing) | Google Cloud console | GCP only | Missing |
-| `GOOGLE_SERVICES_JSON_DEV/_PROD` | base64 `google-services.json` | Firebase `senders-aviz` → Android app `co.aviz.senders[.dev]` | GitHub secrets | Missing (optional: push off) |
-| `GOOGLE_SERVICE_INFO_PLIST_DEV/_PROD` | base64 `GoogleService-Info.plist` (turns iOS push on) | Firebase `senders-aviz` → iOS app | GitHub secrets | Missing (optional: push off) |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | Service account JSON (FCM API Admin) on `senders-aviz` | Firebase/GCP IAM | **Worker secret** (`senders-ops` prod, `senders-dev` dev) | Missing |
-| `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` | APNs auth key for direct iOS sending (fallback when IID is unavailable) | developer.apple.com → Keys (team 6JUBUYK73K) | **Worker secrets** | Missing (optional; recommended) |
-| `PUSH_WEBHOOK_SECRET` | Random string for the Supabase webhooks | Generate (`openssl rand -hex 32`) | **Worker secret** + header in each Supabase webhook | Missing |
-| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Worker access to Supabase (account deletion, push) | Supabase dashboard → API | **Worker secrets** (both Workers) | Missing |
-| `APNS_SANDBOX` (optional var) | `true` for Xcode debug builds | — | Worker var | — |
-| `ALLOWED_ORIGINS` (optional var) | Extra CORS origins | — | Worker var | — |
-| `FIREBASE_PROJECT_ID` (var) | `senders-aviz` | — | `wrangler.jsonc` vars (committed) | Set |
-| `APP_ORIGIN_PROD`, `APP_ORIGIN_DEV` | **Repo variables** (not secrets): API origin for the apps until the domain is live | — | GitHub → Variables | Missing |
-| `VITE_SUPPORT_EMAIL` | Support email | Ilay | `config/*.env` (replace `__SUPPORT_EMAIL__`) | Missing |
-| `ANDROID_*`, `PLAY_SERVICE_ACCOUNT_JSON`, `ASC_*` | Signing / store upload | — | GitHub secrets | **Already set** |
+| `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, `ANDROID_STORE_PASSWORD` | Android upload key + passwords | Upload keystore | GitHub secrets | **Set** |
+| `PLAY_SERVICE_ACCOUNT_JSON` | Play Developer API upload | Play Console → API access | GitHub secret | **Set** |
+| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENT` | App Store Connect API key (base64 `.p8`) | App Store Connect → Keys | GitHub secrets | **Set** |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | Worker deploy | Cloudflare | GitHub secrets | **Set** (token also needs R2 bucket binding rights) |
+| `GOOGLE_SERVICES_JSON_PROD` / `_DEV` | base64 `google-services.json` (Android push) | Firebase → Android apps | GitHub secrets | Missing. **`_DEV` must come from the dev project** (today it would be senders-aviz) |
+| `GOOGLE_SERVICE_INFO_PLIST_PROD` / `_DEV` | base64 `GoogleService-Info.plist` (turns iOS push on) | Firebase → iOS apps | GitHub secrets | Missing. Same dev note |
+| `FIREBASE_SERVICE_ACCOUNT_PROD` / `_DEV` | Service-account JSON for the rules deploy | Firebase → Service accounts (roles: Firebase Rules Admin, Cloud Datastore Index Admin) | GitHub secrets | Missing (rules job warns) |
+| `DEPLOY_FIRESTORE_RULES_PROD` / `_DEV` | `true` turns the rules job on | — | GitHub **variables** | Missing (off) |
+| `VITE_GOOGLE_WEB_CLIENT_ID_*`, `VITE_GOOGLE_IOS_CLIENT_ID_*` | Google OAuth client ids (public) | Google Cloud of the Firebase project | GitHub secrets, or commit into `config/<env>.env` | Missing (Google button hidden in the app) |
+| `APP_ORIGIN_PROD`, `APP_ORIGIN_DEV` | API origin for the apps until the domain is live | — | GitHub **variables** | Missing |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Worker admin access: Firestore, Auth admin, FCM (roles: Cloud Datastore User, Firebase Authentication Admin, Firebase Cloud Messaging API Admin) | Firebase → Service accounts of **the same project** as `FIREBASE_PROJECT_ID` | **Worker secret** (`senders-ops`, `senders-dev`) | Missing → `/api/*` returns 503 `not_configured` |
+| `PUSH_WEBHOOK_SECRET` | `x-push-secret` for internal sends | `openssl rand -hex 32` | Worker secret | Missing (optional) |
+| `APNS_KEY_ID` = `MWRK5JWLRC`, `APNS_TEAM_ID` = `6JUBUYK73K`, `APNS_KEY_P8` | Direct APNs | Apple Developer → Keys. **The `.p8` is held by DA** | Worker secrets | Missing (`.p8`) |
+| `FIREBASE_PROJECT_ID` | `senders-aviz` (prod); `""` in `env.dev` until the dev project exists | — | `wrangler.jsonc` vars | Prod set; dev **missing** |
+| `OWNER_EMAILS` | Always-superadmin emails | — | `wrangler.jsonc` vars | Set |
+| `MEDIA` → `senders-media-prod` / `senders-media-dev` | R2 bucket bindings | Cloudflare R2 | `wrangler.jsonc` | **Buckets not created** (`wrangler r2 bucket create …`) |
+| `MEDIA_PUBLIC_BASE`, `ALLOWED_ORIGINS`, `APNS_SANDBOX` | Optional Worker vars | — | `wrangler.jsonc` / dashboard | Optional |
+| `VITE_FIREBASE_*` (dev) | Dev web config | New dev Firebase project | `config/dev.env` (public) | **Missing** (placeholders) |
+| `VITE_SUPPORT_EMAIL` | Support email | Ilay | `config/*.env` | Missing |
+| Migration-only: `SUPABASE_DB_URL` (or `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`), `FIREBASE_SERVICE_ACCOUNT_FILE`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | One-time migration | Supabase / Firebase / Cloudflare R2 API token | Local shell of whoever runs `migration/migrate.mjs`; never CI | Missing (delete the R2 token afterwards) |
+| Old `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | No longer read | — | GitHub secrets | Delete after the cutover |
 
-## Console and human steps (in order)
+## Blockers (in order)
 
-1. Apply migrations 024, 025 and 026 to the Supabase project, using the usual process and the rollback files beside each. Run
-   `supabase/tests/02{4,5,6}_*/run_tests.sh` against a local Postgres first.
-2. Set the Worker secrets in the table above. Then create the three Database Webhooks.
-3. Apple:
-   - App IDs with Sign in with Apple and Push: done.
-   - App Store Connect records "Senders" (`co.aviz.senders`) and "Senders Dev" (`co.aviz.senders.dev`), each with an Internal TestFlight group.
-   - App Privacy answers matching the privacy page.
-4. Google Play:
-   - Create both apps.
-   - First AAB by hand. Use the signed AAB artifact of a CI run that has the signing secrets, or a local `bundleRelease`. Play rejects debug-signed builds.
-   - Data safety form, content rating, target audience 16+, privacy and account-deletion URLs.
-5. Firebase projects, Google OAuth clients, Supabase provider settings (see "Sign-in").
-6. Choose the support email; review the terms (minimum age, liability wording) and the privacy page.
-7. Domain routing (see "Domains") or set the `APP_ORIGIN_*` variables.
-8. A 1024 px icon master: the iOS icon is upscaled from 512 px (`scripts/native-assets.mjs`).
+1. **Dev Firebase project.** Create it, then fill `config/dev.env`, `.firebaserc` (`dev`), `wrangler.jsonc` `env.dev`
+   `FIREBASE_PROJECT_ID`, and regenerate the dev `google-services.json` / `GoogleService-Info.plist`.
+   Until then dev web/app builds are skipped.
+2. **R2 buckets** `senders-media-prod` and `senders-media-dev` do not exist. The Worker deploy fails
+   on the missing binding until they are created.
+3. **Worker secrets** `FIREBASE_SERVICE_ACCOUNT_JSON` (each Worker, matching its project), and the
+   APNs `.p8` (held by DA) for iOS push.
+4. **Firebase Auth providers** on senders-aviz:
+   - Email/Password, Google, and Apple (Services ID + key for the web);
+   - authorized domains;
+   - the password-reset action URL.
+5. **Rules + indexes** deployed to senders-aviz (`DEPLOY_FIRESTORE_RULES_PROD=true` + `FIREBASE_SERVICE_ACCOUNT_PROD`,
+   or `npm run deploy-rules -- --project prod` locally).
+6. **Migration**: `migration/README.md` (dry run, migrate, `auth:import`, verification) during a short write freeze.
+7. Google OAuth client ids (web + iOS per bundle id, Android SHA-1s). Until then the app hides the Google button.
+8. Domain routing (see "Domains") or the `APP_ORIGIN_*` variables. Support email, terms review, 1024 px icon master.
+
+**Note:** the account-deletion endpoint can't be checked end to end until blockers 2–4 are done.

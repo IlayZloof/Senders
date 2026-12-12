@@ -6,7 +6,9 @@
 # macOS minutes cost 10x: the ubuntu `web` job runs the tests and the web build, the macOS job only syncs,
 # archives and uploads. Missing secrets never fail the run: `config` reports them (warning annotations)
 # and skips what needs them. Secret names (docs/native-apps.md "Secrets"):
-#   prod: VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY; dev: VITE_SUPABASE_URL_DEV, VITE_SUPABASE_ANON_KEY_DEV (required)
+#   Firebase web config: NOT secrets, read from config/<env>.env (VITE_FIREBASE_*). An environment whose
+#   values are still __MISSING_ placeholders (dev until its Firebase project exists) is skipped with a
+#   warning; a dev app never falls back to the prod project.
 #   VITE_GOOGLE_WEB_CLIENT_ID_DEV|_PROD, VITE_GOOGLE_IOS_CLIENT_ID_DEV|_PROD   (optional: Google sign-in)
 #   GOOGLE_SERVICE_INFO_PLIST_DEV|_PROD (base64)                               (optional: turns push on)
 #   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_CONTENT (base64 .p8)                    (TestFlight)
@@ -21,7 +23,9 @@ on:
       - '**/*.md'
       - 'worker.js'
       - 'server/**'
-      - 'supabase/**'
+      - 'migration/**'
+      - 'firestore.rules'
+      - 'firestore.indexes.json'
       - 'wrangler.jsonc'
       - 'android/**'
       - '.github/workflows/deploy*.yml'
@@ -45,24 +49,28 @@ jobs:
       can_upload: ${{ steps.check.outputs.can_upload }}
     env:
       ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
-      # prod: the existing unsuffixed secrets are the prod values (the URL is also in config/prod.env).
-      # dev: only the _DEV secrets; a dev app must never silently talk to the prod project.
-      HAS_SUPABASE_URL: ${{ github.ref_name == 'main' || secrets.VITE_SUPABASE_URL_DEV != '' }}
-      HAS_SUPABASE_KEY: ${{ ((github.ref_name == 'main' && secrets.VITE_SUPABASE_ANON_KEY || '') || (github.ref_name != 'main' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '')) != '' }}
       HAS_GOOGLE_IOS: ${{ ((github.ref_name == 'main' && secrets.VITE_GOOGLE_IOS_CLIENT_ID_PROD || '') || (github.ref_name != 'main' && secrets.VITE_GOOGLE_IOS_CLIENT_ID_DEV || '')) != '' }}
       HAS_PLIST: ${{ ((github.ref_name == 'main' && secrets.GOOGLE_SERVICE_INFO_PLIST_PROD || '') || (github.ref_name != 'main' && secrets.GOOGLE_SERVICE_INFO_PLIST_DEV || '')) != '' }}
       HAS_ASC_KEY_ID: ${{ secrets.ASC_KEY_ID != '' }}
       HAS_ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID != '' }}
       HAS_ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT != '' }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            config
+            scripts/firebase-config-status.mjs
+          sparse-checkout-cone-mode: false
+
       - id: check
         run: |
           echo "env_name=$ENV_NAME" >> "$GITHUB_OUTPUT"
           build=true; upload=true
-          if [ "$HAS_SUPABASE_URL" != true ] || [ "$HAS_SUPABASE_KEY" != true ]; then
-            if [ "$ENV_NAME" = prod ]; then miss="VITE_SUPABASE_ANON_KEY"; else miss="VITE_SUPABASE_URL_DEV / VITE_SUPABASE_ANON_KEY_DEV (dev apps never fall back to the prod project)"; fi
-            echo "::warning title=iOS build skipped::Missing $miss."
-            build=false
+          node scripts/firebase-config-status.mjs "$ENV_NAME" > "$RUNNER_TEMP/fb"
+          if ! grep -q '^firebase_ok=true$' "$RUNNER_TEMP/fb"; then
+            miss=$(sed -n 's/^missing=//p' "$RUNNER_TEMP/fb")
+            echo "::warning title=iOS build skipped::config/${ENV_NAME}.env Firebase values are placeholders ($miss). Create the ${ENV_NAME} Firebase project and fill them in; dev apps never fall back to the prod project."
+            build=false; upload=false
           fi
           [ "$HAS_GOOGLE_IOS" = true ] || echo "::warning title=Google sign-in off::VITE_GOOGLE_IOS_CLIENT_ID_${ENV_NAME^^} not set: the app shows Sign in with Apple and email only."
           [ "$HAS_PLIST" = true ] || echo "::warning title=Push off::GOOGLE_SERVICE_INFO_PLIST_${ENV_NAME^^} not set: the app is built without push notifications."
@@ -96,11 +104,10 @@ jobs:
       - name: Tests
         run: npm test
 
-      # Real env vars override config/<env>.env (vite.config.js). Public values only.
+      # VITE_FIREBASE_* come from config/<env>.env (public web config, committed). Real env vars override
+      # config/<env>.env (vite.config.js). Public values only.
       - name: Build the web app (config/${{ env.ENV_NAME }}.env)
         env:
-          VITE_SUPABASE_URL: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_URL || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_URL_DEV || '') }}
-          VITE_SUPABASE_ANON_KEY: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_ANON_KEY || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '') }}
           VITE_GOOGLE_WEB_CLIENT_ID: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV || '') }}
           # Optional repo variables (not secrets): API/share origin while the aviz.co.il routes are not live,
           # e.g. APP_ORIGIN_PROD=https://senders-ops.ilay-zloof.workers.dev. Empty = config/<env>.env.
@@ -171,13 +178,16 @@ jobs:
           f=ios/App/App/GoogleService-Info.plist
           if [ -n "$PLIST_B64" ]; then
             printf '%s' "$PLIST_B64" | base64 -d > "$f"
-            # Sanity check against senders-aviz (249607581768) and this bundle id; prints match/no-match only.
+            # Sanity check against config/<env>.env's Firebase project (prod: senders-aviz / 249607581768)
+            # and this bundle id; prints match/no-match only.
+            project=$(sed -n 's/^VITE_FIREBASE_PROJECT_ID=//p' "config/$ENV_NAME.env")
+            sender=$(sed -n 's/^VITE_FIREBASE_MESSAGING_SENDER_ID=//p' "config/$ENV_NAME.env")
             ok=match
-            [ "$(plutil -extract PROJECT_ID raw "$f" 2>/dev/null)" = senders-aviz ] || ok="NO MATCH"
-            [ "$(plutil -extract GCM_SENDER_ID raw "$f" 2>/dev/null)" = 249607581768 ] || ok="NO MATCH"
+            [ "$(plutil -extract PROJECT_ID raw "$f" 2>/dev/null)" = "$project" ] || ok="NO MATCH"
+            [ "$(plutil -extract GCM_SENDER_ID raw "$f" 2>/dev/null)" = "$sender" ] || ok="NO MATCH"
             [ "$(plutil -extract BUNDLE_ID raw "$f" 2>/dev/null)" = "$APP_IDENTIFIER" ] || ok="NO MATCH"
             echo "GoogleService-Info.plist: $ok"
-            [ "$ok" = match ] || echo "::warning title=GoogleService-Info.plist::not for senders-aviz / $APP_IDENTIFIER"
+            [ "$ok" = match ] || echo "::warning title=GoogleService-Info.plist::not for $project / $APP_IDENTIFIER"
           fi
 
       - name: Capacitor sync

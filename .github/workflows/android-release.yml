@@ -1,12 +1,14 @@
 # Android app (Capacitor, docs/native-apps.md) -> Google Play internal testing.
 #   push to dev  -> co.aviz.senders.dev "Senders Dev" (config/dev.env, https://dev.senders.aviz.co.il)
 #   push to main -> co.aviz.senders     "Senders"     (config/prod.env, https://senders.aviz.co.il)
-# Web-only changes (worker, supabase, docs) are skipped by paths-ignore; a newer push cancels the running one.
+# Web-only changes (worker, rules, migration, docs) are skipped by paths-ignore; a newer push cancels the running one.
 #
 # Missing secrets never fail the run: the `config` job reports what is missing (warning annotations) and
 # the steps/jobs that need them are skipped. Secret names (values never in the repo), see the
 # docs/native-apps.md "Secrets" table:
-#   prod: VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY; dev: VITE_SUPABASE_URL_DEV, VITE_SUPABASE_ANON_KEY_DEV (required)
+#   Firebase web config: NOT secrets, read from config/<env>.env (VITE_FIREBASE_*). An environment whose
+#   values are still __MISSING_ placeholders (dev until its Firebase project exists) is skipped with a
+#   warning; a dev app never falls back to the prod project.
 #   VITE_GOOGLE_WEB_CLIENT_ID_DEV|_PROD                                (optional: Google sign-in)
 #   GOOGLE_SERVICES_JSON_DEV|_PROD (base64 google-services.json)       (optional: push)
 #   ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD, ANDROID_KEY_PASSWORD, ANDROID_KEY_ALIAS (signed AAB)
@@ -23,7 +25,9 @@ on:
       - '**/*.md'
       - 'worker.js'
       - 'server/**'
-      - 'supabase/**'
+      - 'migration/**'
+      - 'firestore.rules'
+      - 'firestore.indexes.json'
       - 'wrangler.jsonc'
       - 'ios/**'
       - '.github/workflows/deploy*.yml'
@@ -48,10 +52,6 @@ jobs:
       can_upload: ${{ steps.check.outputs.can_upload }}
     env:
       ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
-      # prod: the existing unsuffixed secrets are the prod values (the URL is also in config/prod.env).
-      # dev: only the _DEV secrets; a dev app must never silently talk to the prod project.
-      HAS_SUPABASE_URL: ${{ github.ref_name == 'main' || secrets.VITE_SUPABASE_URL_DEV != '' }}
-      HAS_SUPABASE_KEY: ${{ ((github.ref_name == 'main' && secrets.VITE_SUPABASE_ANON_KEY || '') || (github.ref_name != 'main' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '')) != '' }}
       HAS_GOOGLE_WEB: ${{ ((github.ref_name == 'main' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || '') || (github.ref_name != 'main' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV || '')) != '' }}
       HAS_GOOGLE_SERVICES: ${{ ((github.ref_name == 'main' && secrets.GOOGLE_SERVICES_JSON_PROD || '') || (github.ref_name != 'main' && secrets.GOOGLE_SERVICES_JSON_DEV || '')) != '' }}
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
@@ -60,13 +60,21 @@ jobs:
       HAS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
       HAS_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            config
+            scripts/firebase-config-status.mjs
+          sparse-checkout-cone-mode: false
+
       - id: check
         run: |
           echo "env_name=$ENV_NAME" >> "$GITHUB_OUTPUT"
           build=true; sign=true; upload=true
-          if [ "$HAS_SUPABASE_URL" != true ] || [ "$HAS_SUPABASE_KEY" != true ]; then
-            if [ "$ENV_NAME" = prod ]; then miss="VITE_SUPABASE_ANON_KEY"; else miss="VITE_SUPABASE_URL_DEV / VITE_SUPABASE_ANON_KEY_DEV (dev apps never fall back to the prod project)"; fi
-            echo "::warning title=Android build skipped::Missing $miss."
+          node scripts/firebase-config-status.mjs "$ENV_NAME" > "$RUNNER_TEMP/fb"
+          if ! grep -q '^firebase_ok=true$' "$RUNNER_TEMP/fb"; then
+            miss=$(sed -n 's/^missing=//p' "$RUNNER_TEMP/fb")
+            echo "::warning title=Android build skipped::config/${ENV_NAME}.env Firebase values are placeholders ($miss). Create the ${ENV_NAME} Firebase project and fill them in; dev apps never fall back to the prod project."
             build=false
           fi
           [ "$HAS_GOOGLE_WEB" = true ] || echo "::warning title=Google sign-in off::VITE_GOOGLE_WEB_CLIENT_ID_${ENV_NAME^^} not set: the app hides the Google button."
@@ -125,24 +133,27 @@ jobs:
         run: |
           if [ -n "$GOOGLE_SERVICES_B64" ]; then
             printf '%s' "$GOOGLE_SERVICES_B64" | base64 -d > android/app/google-services.json
-            # Sanity check against the Firebase project senders-aviz (249607581768); prints match/no-match only.
-            node -e '
-              const j = require("./android/app/google-services.json");
-              const okProject = j.project_info?.project_id === "senders-aviz" && j.project_info?.project_number === "249607581768";
+            # Sanity check against config/<env>.env's Firebase project (prod: senders-aviz / 249607581768);
+            # prints match/no-match only.
+            node --input-type=module -e '
+              import fs from "node:fs";
+              import { parseEnvFile } from "./scripts/firebase-config-status.mjs";
+              const cfg = parseEnvFile(fs.readFileSync(`config/${process.env.ENV_NAME}.env`, "utf8"));
+              const j = JSON.parse(fs.readFileSync("android/app/google-services.json", "utf8"));
+              const okProject = j.project_info?.project_id === cfg.VITE_FIREBASE_PROJECT_ID && j.project_info?.project_number === cfg.VITE_FIREBASE_MESSAGING_SENDER_ID;
               const okApp = (j.client || []).some((c) => c.client_info?.android_client_info?.package_name === process.env.APP_ID);
               console.log(`google-services.json: project ${okProject ? "match" : "NO MATCH"}, app ${okApp ? "match" : "NO MATCH"}`);
-              if (!okProject || !okApp) console.log("::warning title=google-services.json::not for senders-aviz / " + process.env.APP_ID);
+              if (!okProject || !okApp) console.log(`::warning title=google-services.json::not for ${cfg.VITE_FIREBASE_PROJECT_ID} / ${process.env.APP_ID}`);
             '
             echo "VITE_PUSH_ENABLED=true" >> "$GITHUB_ENV"
           else
             echo "VITE_PUSH_ENABLED=false" >> "$GITHUB_ENV"
           fi
 
-      # Real env vars override config/<env>.env (vite.config.js). Public values only.
+      # VITE_FIREBASE_* come from config/<env>.env (public web config, committed). Real env vars override
+      # config/<env>.env (vite.config.js). Public values only.
       - name: Build the web app (config/${{ env.ENV_NAME }}.env)
         env:
-          VITE_SUPABASE_URL: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_URL || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_URL_DEV || '') }}
-          VITE_SUPABASE_ANON_KEY: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_ANON_KEY || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '') }}
           VITE_GOOGLE_WEB_CLIENT_ID: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV || '') }}
           # Optional repo variables (not secrets): API/share origin while the aviz.co.il routes are not live,
           # e.g. APP_ORIGIN_PROD=https://senders-ops.ilay-zloof.workers.dev. Empty = config/<env>.env.

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { excluded, resized } from '../scripts/prepare-native-web.mjs';
 import { versionCode, FLOOR } from '../scripts/android-version.mjs';
 import { reversedClientId, envXcconfig, PLACEHOLDER_SCHEME } from '../scripts/ios-env-xcconfig.mjs';
-import { findSecrets, findPlaceholders, readEnvText } from '../scripts/check-env-bundle.mjs';
+import { findSecrets, findServerSecretNames, findPlaceholders, readEnvText } from '../scripts/check-env-bundle.mjs';
+import { firebaseConfigStatus, parseEnvFile as parseConfigFile } from '../scripts/firebase-config-status.mjs';
 import { configEnvName, parseEnvFile } from '../vite.config.js';
 
 const b64url = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
@@ -61,6 +62,15 @@ describe('check-env-bundle', () => {
     expect(findSecrets('{"type": "service_account"}').length).toBe(1);
     expect(findSecrets('role:"service_role"').length).toBe(1);
   });
+  it('flags Firebase service accounts, APNs keys and R2 credentials', () => {
+    expect(findSecrets('{"private_key": "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"}')).toHaveLength(1);
+    expect(findSecrets('-----BEGIN EC PRIVATE KEY-----')).toHaveLength(1);
+    expect(findServerSecretNames('env.R2_SECRET_ACCESS_KEY')).toHaveLength(1);
+    expect(findServerSecretNames('x=env.FIREBASE_SERVICE_ACCOUNT_JSON')).toHaveLength(1);
+    expect(findSecrets('{secretAccessKey:"abcdefghijklmnopqrstuvwxyz0123"}')).toHaveLength(1);
+    // Public Firebase web config is fine.
+    expect(findSecrets('{apiKey:"AIzaSyA-public-web-key",projectId:"senders-aviz",appId:"1:249607581768:web:x"}')).toEqual([]);
+  });
   it('lists __MISSING_ placeholders once each', () => {
     expect(findPlaceholders('a __MISSING_X__ b __MISSING_X__ __MISSING_Y_2__ __SUPPORT_EMAIL__')).toEqual(['__MISSING_X__', '__MISSING_Y_2__']);
   });
@@ -97,5 +107,17 @@ describe('vite env config', () => {
     for (const key of Object.keys(prod).filter((k) => k.startsWith('VITE_FIREBASE_'))) {
       expect(dev[key], key).not.toBe(prod[key]);
     }
+  });
+});
+
+describe('firebase-config-status', () => {
+  it('prod is complete, dev is still placeholders (no prod fallback)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const prod = firebaseConfigStatus(parseConfigFile(readFileSync('config/prod.env', 'utf8')));
+    expect(prod).toEqual({ ok: true, projectId: 'senders-aviz', missing: [] });
+    const dev = firebaseConfigStatus(parseConfigFile(readFileSync('config/dev.env', 'utf8')));
+    expect(dev.ok).toBe(false);
+    expect(dev.projectId).toBe('');
+    expect(dev.missing).toContain('VITE_FIREBASE_PROJECT_ID');
   });
 });
