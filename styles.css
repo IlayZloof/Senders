@@ -430,7 +430,7 @@ a, button, input, select, textarea, .filter-btn, .auth-tab {
   color: var(--text);
   font-size: 0.88rem;
   font-weight: 600;
-  text-align: right;
+  text-align: start;
   background: transparent;
 }
 
@@ -756,7 +756,7 @@ html.keyboard-open .map-page .map-sidebar > .btn-full,
   position: relative;
   z-index: 2;
   width: 100%;
-  text-align: right;
+  text-align: start;
   padding: 1.15rem 0 calc(1.5rem + var(--safe-bottom));
 }
 
@@ -1086,8 +1086,8 @@ html.keyboard-open .map-page .map-sidebar > .btn-full,
 .spot-slider-caption {
   position: absolute;
   top: 6px;
-  right: 6px;
-  left: auto;
+  inset-inline-start: 6px;
+  inset-inline-end: auto;
   z-index: 3;
   margin: 0;
   width: fit-content;
@@ -1099,7 +1099,7 @@ html.keyboard-open .map-page .map-sidebar > .btn-full,
   font-size: 0.84rem;
   font-weight: 500;
   line-height: 1.35;
-  text-align: right;
+  text-align: start;
   direction: rtl;
   pointer-events: none;
 }
@@ -1477,7 +1477,7 @@ html.keyboard-open .map-page .map-sidebar > .btn-full,
 .users-table th,
 .users-table td {
   padding: 0.85rem 1rem;
-  text-align: right;
+  text-align: start;
   border-bottom: 1px solid var(--border);
 }
 
@@ -1513,7 +1513,7 @@ html.keyboard-open .map-page .map-sidebar > .btn-full,
   font-size: 1.1rem;
   color: var(--accent);
   direction: ltr;
-  text-align: right;
+  text-align: start;
 }
 
 /* ─── Hero ─── */
@@ -1800,7 +1800,7 @@ html.keyboard-open .map-page .map-sidebar > .btn-full,
 .map-marker-pin { direction: ltr; }
 
 .map-popup {
-  text-align: right;
+  text-align: start;
   direction: rtl;
   min-width: 190px;
 }
@@ -2116,7 +2116,7 @@ html.keyboard-open .map-page .map-sidebar > .btn-full,
 
 .spot-unverified {
   display: inline-block;
-  margin-right: 0.5rem;
+  margin-inline-start: 0.5rem;
   padding: 0.15rem 0.5rem;
   border-radius: 999px;
   background: rgba(100, 116, 139, 0.18);
@@ -2137,7 +2137,7 @@ html.keyboard-open .map-page .map-sidebar > .btn-full,
 
 .spot-approx {
   display: inline-block;
-  margin-right: 0.5rem;
+  margin-inline-start: 0.5rem;
   padding: 0.15rem 0.5rem;
   border-radius: 999px;
   background: rgba(245, 158, 11, 0.2);
@@ -2975,6 +2975,27 @@ html[data-theme="light"] .ig-avatar-crop-circle {
   border-color: #cbd5e1;
 }
 
+/* Sign in with Apple (Apple HIG: black button, white logo + text). */
+.btn-apple {
+  background: #000;
+  color: #fff;
+  border: 1px solid #000;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+
+.btn-apple:hover {
+  background: #1a1a1a;
+}
+
+.login-page .btn-apple {
+  min-height: 48px;
+}
+
 .auth-divider {
   display: flex;
   align-items: center;
@@ -3162,7 +3183,7 @@ main:has(> .section.legal-page) > .section.legal-page {
 }
 
 .legal-list {
-  padding-right: 1.25rem;
+  padding-inline-start: 1.25rem;
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
@@ -3238,7 +3259,7 @@ main:has(> .section.legal-page) > .section.legal-page {
   padding: 1.2rem 1.35rem;
   background: var(--bg-soft);
   border-radius: var(--radius-sm);
-  border-right: 3px solid var(--accent);
+  border-inline-start: 3px solid var(--accent);
 }
 
 .about-quote p {
@@ -3342,7 +3363,7 @@ main:has(> .section.legal-page) > .section.legal-page {
   margin-top: 0.65rem;
   color: var(--text-muted);
   font-size: 0.9rem;
-  padding-right: 1.25rem;
+  padding-inline-start: 1.25rem;
 }
 
 /* ─── Spot safety notice ─── */
@@ -3426,13 +3447,13 @@ main:has(> .section.legal-page) > .section.legal-page {
 }
 
 .password-field input {
-  padding-left: 2.55rem;
-  padding-right: 1rem;
+  padding-inline-end: 2.55rem;
+  padding-inline-start: 1rem;
 }
 
 .password-toggle {
   position: absolute;
-  left: 0.2rem;
+  inset-inline-end: 0.2rem;
   top: 0;
   width: 2.15rem;
   height: 100%;
@@ -4364,8 +4385,8 @@ html.pwa-standalone .tab-bar {
     align-items: stretch;
     position: absolute;
     top: var(--nav-offset);
-    left: max(1rem, var(--safe-left));
-    right: auto;
+    inset-inline-end: max(1rem, var(--safe-left));
+    inset-inline-start: auto;
     z-index: 1610;
     min-width: 220px;
     max-width: min(280px, calc(100vw - 2rem));
@@ -4615,3 +4636,165 @@ html.auth-boot-resolving .auth-card #authResolving {
 }
 
 
+
+/* ---- Account deletion (js/account-delete.js) + report/block (js/moderation.js) ---- */
+.btn-danger {
+  background: #c0392b;
+  color: #fff;
+  border: 1px solid #c0392b;
+}
+.btn-danger:hover:not(:disabled) {
+  background: #a93226;
+}
+.btn-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-danger-ghost {
+  background: transparent;
+  color: #e57368;
+  border: 1.5px solid rgba(229, 115, 104, 0.5);
+}
+.btn-danger-ghost:hover {
+  border-color: #e57368;
+}
+.account-delete {
+  margin-top: 2rem;
+  padding: 1.25rem;
+  border: 1px solid rgba(229, 115, 104, 0.35);
+  border-radius: 14px;
+  background: var(--bg-card);
+  text-align: start;
+}
+.account-delete-title {
+  font-size: 1.05rem;
+  margin: 0 0 0.5rem;
+}
+.account-delete-lead {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  margin: 0 0 1rem;
+  line-height: 1.55;
+}
+.account-delete-confirm {
+  margin-top: 1rem;
+}
+.account-delete-confirm input {
+  width: 100%;
+}
+.account-delete-actions {
+  display: flex;
+  gap: 0.6rem;
+  justify-content: flex-end;
+  margin-top: 0.75rem;
+  flex-wrap: wrap;
+}
+.account-delete-help {
+  margin-top: 0.9rem;
+  font-size: 0.82rem;
+}
+.account-delete-dialog input {
+  width: 100%;
+}
+/* Settings (js/settings.js, edit-profile.html#settings) */
+.settings-card {
+  max-width: 480px;
+  margin: 2.5rem auto 0;
+  text-align: start;
+  scroll-margin-top: calc(var(--content-top, 0px) + 1rem);
+}
+.settings-title {
+  font-size: 1.25rem;
+  margin: 0 0 1rem;
+}
+.settings-row {
+  padding: 1.25rem;
+  border: 1px solid var(--border, rgba(232, 238, 243, 0.12));
+  border-radius: 14px;
+  background: var(--bg-card);
+}
+.settings-label {
+  font-size: 1.05rem;
+  margin: 0 0 0.35rem;
+}
+.settings-lang {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-top: 0.75rem;
+}
+.settings-lang-btn {
+  min-width: 7.5rem;
+}
+.mod-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(1rem + var(--safe-top)) 1rem calc(1rem + var(--safe-bottom));
+}
+.mod-dialog {
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  background: var(--bg-card);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 1.25rem;
+  box-shadow: var(--shadow-lg);
+  text-align: start;
+}
+.mod-title {
+  font-size: 1.1rem;
+  margin: 0 0 0.4rem;
+}
+.mod-lead {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  line-height: 1.5;
+  margin: 0 0 1rem;
+}
+.mod-dialog select,
+.mod-dialog textarea {
+  width: 100%;
+}
+.mod-actions {
+  display: flex;
+  gap: 0.6rem;
+  justify-content: flex-end;
+  margin-top: 1rem;
+  flex-wrap: wrap;
+}
+.mod-inline-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.75rem;
+}
+.reels-cmt-mod {
+  background: none;
+  border: 0;
+  color: var(--text-muted, #93a0ae);
+  font-size: 0.75rem;
+  padding: 0.15rem 0.35rem;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.admin-report-card .admin-report-meta {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  margin: 0.25rem 0;
+}
+.admin-report-card .admin-report-excerpt {
+  background: var(--bg-soft);
+  border-radius: 8px;
+  padding: 0.5rem 0.65rem;
+  margin: 0.5rem 0;
+  font-size: 0.88rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

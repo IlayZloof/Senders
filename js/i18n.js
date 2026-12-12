@@ -1,7 +1,84 @@
+import DATA_STRINGS from './i18n-data.js';
+import PAGE_STRINGS from './i18n-pages.js';
+
 export const LANG_KEY = 'senders-lang';
 
-const STRINGS = {
+export const STRINGS = {
   he: {
+    'report.title.spot': 'דיווח על ספוט',
+    'report.title.video': 'דיווח על סרטון',
+    'report.title.comment': 'דיווח על תגובה',
+    'report.title.user': 'דיווח על משתמש',
+    'report.title.post': 'דיווח על פוסט',
+    'report.lead': 'הדיווח נשלח לצוות הניהול ונבדק בהקדם. הוא אנונימי עבור מי שדיווחתם עליו.',
+    'report.reason': 'סיבה',
+    'report.choose': 'בחרו סיבה…',
+    'report.reason.spam': 'ספאם או פרסומת',
+    'report.reason.harassment': 'הטרדה או בריונות',
+    'report.reason.hate': 'שנאה, גזענות או אלימות מילולית',
+    'report.reason.sexual': 'תוכן מיני או עירום',
+    'report.reason.violence': 'אלימות או תוכן קשה',
+    'report.reason.dangerous': 'עידוד התנהגות מסוכנת',
+    'report.reason.false_info': 'מידע שגוי או מטעה',
+    'report.reason.other': 'אחר',
+    'report.details': 'פרטים',
+    'report.send': 'שליחת דיווח',
+    'report.needReason': 'בחרו סיבה לדיווח.',
+    'report.thanks': 'תודה! הדיווח התקבל ויטופל.',
+    'report.fail': 'שליחת הדיווח נכשלה. נסו שוב.',
+    'report.needLogin': 'צריך להתחבר כדי לדווח או לחסום.',
+    'report.action': 'דיווח',
+    'report.reportUser': 'דיווח על המשתמש',
+    'block.action': 'חסימת המשתמש',
+    'block.unblock': 'ביטול חסימה',
+    'block.title': 'לחסום את {name}?',
+    'block.lead': 'לא תראו יותר את הסרטונים, התגובות והפוסטים שלו/ה. אפשר לבטל את החסימה בדף הפרופיל שלו/ה. החסימה לא נשלחת אליו/ה.',
+    'block.confirm': 'חסימה',
+    'block.done': 'המשתמש נחסם.',
+    'block.undone': 'החסימה בוטלה.',
+    'block.fail': 'החסימה נכשלה. נסו שוב.',
+    'block.blockedNotice': 'חסמתם את המשתמש הזה. התוכן שלו מוסתר עבורכם.',
+    'comment.delete': 'מחיקת תגובה',
+    'comment.deleted': 'התגובה נמחקה.',
+    'comment.deleteFail': 'מחיקת התגובה נכשלה.',
+    'mod.title': '🚩 דיווחים לטיפול',
+    'mod.lead': 'דיווחים פתוחים על תוכן ומשתמשים. יש לטפל בהקדם (עד 24 שעות). הסרה מוחקת את התוכן; השעיה מכבה את החשבון.',
+    'mod.empty': 'אין דיווחים פתוחים.',
+    'mod.view': 'צפייה',
+    'mod.dismiss': 'דחייה',
+    'mod.remove': 'הסרת התוכן',
+    'mod.ban': 'השעיית המשתמש',
+    'mod.reporter': 'דיווח מאת',
+    'mod.owner': 'בעל התוכן',
+    'mod.confirmRemove': 'להסיר את התוכן לצמיתות?',
+    'mod.confirmBan': 'להשעות את המשתמש? הוא לא יוכל להשתמש באפליקציה עד שתפעילו אותו מחדש בדף המשתמשים.',
+    'mod.done': 'בוצע.',
+    'mod.fail': 'הפעולה נכשלה: ',
+    'mod.type.spot': 'ספוט',
+    'mod.type.video': 'סרטון',
+    'mod.type.comment': 'תגובה',
+    'mod.type.user': 'משתמש',
+    'mod.type.post': 'פוסט',
+    'account.delete.title': 'מחיקת חשבון',
+    'account.delete.lead': 'מחיקת החשבון מוחקת לצמיתות את הפרופיל, הסרטונים שהעליתם (כולל הקבצים), התגובות, הלייקים והשמירות שלכם. ספוטים שהוספתם נשארים באתר בלי קישור אליכם. אי אפשר לבטל את הפעולה.',
+    'account.delete.open': 'מחיקת החשבון שלי',
+    'account.delete.confirmLabel': 'כדי לאשר, הקלידו מחק',
+    'account.delete.confirmWord': 'מחק',
+    'account.delete.confirm': 'מחיקה לצמיתות',
+    'account.delete.cancel': 'ביטול',
+    'account.delete.working': 'מוחקים את החשבון…',
+    'account.delete.done': 'החשבון נמחק. להתראות!',
+    'account.delete.errLastAdmin': 'אי אפשר למחוק את המנהל הפעיל האחרון. מנו מנהל נוסף קודם.',
+    'account.delete.errAuth': 'צריך להתחבר מחדש כדי למחוק את החשבון.',
+    'account.delete.errNetwork': 'אין חיבור לשרת. בדקו את החיבור ונסו שוב.',
+    'account.delete.errGeneric': 'המחיקה לא הצליחה. נסו שוב, או כתבו לנו דרך דף התמיכה.',
+    'account.delete.help': 'אפשר גם לבקש מחיקה בדף מחיקת החשבון.',
+    'login.apple': 'התחברות עם Apple',
+    'login.appleSignup': 'הרשמה עם Apple',
+    'login.toGoogle': 'פותחים את Google…',
+    'login.toApple': 'פותחים את Apple…',
+    'login.nativeCancelled': 'ההתחברות בוטלה.',
+    'login.nativeFailed': 'ההתחברות לא הושלמה. נסו שוב.',
     'meta.title.home': 'Senders- קהילת קופצי הצוקים',
     'meta.title.map': 'מפה — Senders',
     'meta.title.login': 'התחברות — Senders',
@@ -36,6 +113,43 @@ const STRINGS = {
     'nav.terms': 'תנאי שימוש',
     'nav.privacy': 'מדיניות פרטיות',
     'nav.contact': 'צור קשר',
+    'nav.settings': 'הגדרות',
+    'login.err.invalidCreds': 'אימייל או סיסמה שגויים',
+    'login.err.emailInUse': 'כתובת האימייל כבר רשומה. התחברו או אפסו סיסמה.',
+    'login.err.otherCredential': 'כתובת האימייל כבר רשומה בדרך התחברות אחרת. התחברו כמו בפעם הקודמת.',
+    'login.err.weakPassword': 'הסיסמה חלשה מדי. בחרו סיסמה ארוכה יותר',
+    'login.err.invalidEmail': 'כתובת האימייל אינה תקינה',
+    'login.err.missingPassword': 'נא להזין סיסמה',
+    'login.err.tooMany': 'נשלחו יותר מדי בקשות. נסו שוב בעוד כמה דקות',
+    'login.err.network': 'לא מצליחים להתחבר לשרת. נסו שוב או השתמשו במצב מקומי',
+    'login.err.disabled': 'החשבון הושבת. פנו למנהל.',
+    'login.err.opNotAllowed': 'שיטת ההתחברות הזו עדיין לא פעילה ב-Firebase (Authentication → Sign-in method).',
+    'login.err.resetExpired': 'קישור האיפוס פג או אינו תקין. בקשו קישור חדש',
+    'login.err.popupBlocked': 'הדפדפן חסם את חלון ההתחברות. אפשרו חלונות קופצים ונסו שוב.',
+    'login.err.unauthorizedDomain': 'הדומיין הזה לא מורשה להתחברות. יש להוסיף אותו ב-Firebase → Authentication → Authorized domains.',
+    'login.err.recentLogin': 'מסיבות אבטחה צריך להתחבר מחדש ואז לנסות שוב',
+    'login.err.emailLoginOff': 'התחברות באימייל וסיסמה כבויה. השתמשו ב-Google.',
+    'login.err.emailNotConfirmed': 'נא לאמת את כתובת האימייל לפני ההתחברות',
+    'login.err.resetMaybeSent': 'אם האימייל קיים, נשלח קישור לאיפוס',
+    'login.err.samePassword': 'הסיסמה החדשה חייבת להיות שונה מהקודמת',
+    'login.err.noRecoverySession': 'אין סשן פעיל לאיפוס. בקשו קישור חדש לאימייל',
+    'login.err.securityWait': 'מסיבות אבטחה אפשר לבקש קישור חדש רק אחרי כמה שניות',
+    'login.err.googleOff': 'התחברות עם Google עדיין לא פעילה. נסו שוב מאוחר יותר.',
+    'login.err.generic': 'שגיאה, נסו שוב',
+    'login.err.googleIncomplete': 'ההתחברות לא הושלמה. נסו שוב עם Google.',
+    'login.err.passMismatch': 'הסיסמאות אינן תואמות',
+    'login.resolving': 'מתחבר…',
+    'login.resetSent': 'אם האימייל קיים במערכת, שלחנו קישור לאיפוס סיסמה. בדקו את תיבת הדואר.',
+    'login.localPassUpdated': 'אם האימייל קיים, הסיסמה עודכנה',
+    'login.passUpdatedLogin': 'הסיסמה עודכנה. התחברו עם הסיסמה החדשה.',
+    'login.passUpdatedRedirect': 'הסיסמה עודכנה. מעבירים אתכם…',
+    'meta.title.waiting': 'ממתין לאישור — Senders',
+    'settings.title': 'הגדרות',
+    'settings.language': 'שפה',
+    'settings.languageAuto': 'כרגע לפי שפת המכשיר. בחירה כאן נשמרת.',
+    'settings.languageSaved': 'השפה שבחרתם נשמרה במכשיר הזה.',
+    'account.delete.dialogTitle': 'למחוק את החשבון לצמיתות?',
+    'account.delete.short': 'מחיקה לצמיתות של החשבון וכל התוכן שלכם.',
     'nav.language': 'שפה',
     'nav.menu': 'תפריט מידע',
     'nav.primary': 'ניווט ראשי',
@@ -588,7 +702,7 @@ const STRINGS = {
     'privacy.l5': 'הצגת ספוטים וחוויות לקהילה',
     'privacy.l6': 'מודרציה, אבטחה ותמיכה',
     'privacy.h3': 'איפה הנתונים נשמרים',
-    'privacy.p3': 'החשבונות והתוכן מאוחסנים ב-Supabase (שירות ענן מאובטח). אנחנו לא מוכרים את המידע שלכם לצדדים שלישיים.',
+    'privacy.p3': 'החשבונות והתוכן מאוחסנים ב-Google Firebase וב-Cloudflare (שירותי ענן מאובטחים). אנחנו לא מוכרים את המידע שלכם לצדדים שלישיים.',
     'privacy.h4': 'הזכויות שלכם',
     'privacy.p4': 'אפשר לבקש עדכון או מחיקת חשבון — פנו אלינו באינסטגרם. תוכן שפורסם בקהילה עשוי להישאר אנונימי לאחר מחיקה.',
     'privacy.h5': 'יצירת קשר',
@@ -673,6 +787,80 @@ const STRINGS = {
     'users.audit': '📜 יומן פעולות',
   },
   en: {
+    'report.title.spot': 'Report spot',
+    'report.title.video': 'Report video',
+    'report.title.comment': 'Report comment',
+    'report.title.user': 'Report user',
+    'report.title.post': 'Report post',
+    'report.lead': 'Your report goes to the moderators and is reviewed promptly. It is anonymous to the person you report.',
+    'report.reason': 'Reason',
+    'report.choose': 'Choose a reason…',
+    'report.reason.spam': 'Spam or advertising',
+    'report.reason.harassment': 'Harassment or bullying',
+    'report.reason.hate': 'Hate speech or abuse',
+    'report.reason.sexual': 'Sexual content or nudity',
+    'report.reason.violence': 'Violence or graphic content',
+    'report.reason.dangerous': 'Encourages dangerous behaviour',
+    'report.reason.false_info': 'False or misleading information',
+    'report.reason.other': 'Other',
+    'report.details': 'Details',
+    'report.send': 'Send report',
+    'report.needReason': 'Please choose a reason.',
+    'report.thanks': 'Thanks! Your report was received.',
+    'report.fail': 'Could not send the report. Please try again.',
+    'report.needLogin': 'Please sign in to report or block.',
+    'report.action': 'Report',
+    'report.reportUser': 'Report user',
+    'block.action': 'Block user',
+    'block.unblock': 'Unblock',
+    'block.title': 'Block {name}?',
+    'block.lead': 'You will no longer see their videos, comments or posts. You can unblock them from their profile. They are not notified.',
+    'block.confirm': 'Block',
+    'block.done': 'User blocked.',
+    'block.undone': 'User unblocked.',
+    'block.fail': 'Could not block. Please try again.',
+    'block.blockedNotice': 'You blocked this user. Their content is hidden for you.',
+    'comment.delete': 'Delete comment',
+    'comment.deleted': 'Comment deleted.',
+    'comment.deleteFail': 'Could not delete the comment.',
+    'mod.title': '🚩 Reports to review',
+    'mod.lead': 'Open reports on content and users. Act promptly (within 24 hours). Remove deletes the content; suspend disables the account.',
+    'mod.empty': 'No open reports.',
+    'mod.view': 'View',
+    'mod.dismiss': 'Dismiss',
+    'mod.remove': 'Remove content',
+    'mod.ban': 'Suspend user',
+    'mod.reporter': 'Reported by',
+    'mod.owner': 'Content owner',
+    'mod.confirmRemove': 'Remove this content permanently?',
+    'mod.confirmBan': 'Suspend this user? They cannot use the app until you re-activate them on the users page.',
+    'mod.done': 'Done.',
+    'mod.fail': 'Action failed: ',
+    'mod.type.spot': 'Spot',
+    'mod.type.video': 'Video',
+    'mod.type.comment': 'Comment',
+    'mod.type.user': 'User',
+    'mod.type.post': 'Post',
+    'account.delete.title': 'Delete account',
+    'account.delete.lead': 'Deleting your account permanently removes your profile, the videos you uploaded (including the files), your comments, likes and saves. Spots you added stay on the site without any link to you. This cannot be undone.',
+    'account.delete.open': 'Delete my account',
+    'account.delete.confirmLabel': 'To confirm, type DELETE',
+    'account.delete.confirmWord': 'DELETE',
+    'account.delete.confirm': 'Delete permanently',
+    'account.delete.cancel': 'Cancel',
+    'account.delete.working': 'Deleting your account…',
+    'account.delete.done': 'Your account was deleted. Goodbye!',
+    'account.delete.errLastAdmin': 'The last active admin cannot be deleted. Make someone else an admin first.',
+    'account.delete.errAuth': 'Please sign in again to delete your account.',
+    'account.delete.errNetwork': 'Cannot reach the server. Check your connection and try again.',
+    'account.delete.errGeneric': 'Deletion failed. Please try again, or contact us via the support page.',
+    'account.delete.help': 'You can also request deletion on the account deletion page.',
+    'login.apple': 'Sign in with Apple',
+    'login.appleSignup': 'Sign up with Apple',
+    'login.toGoogle': 'Opening Google…',
+    'login.toApple': 'Opening Apple…',
+    'login.nativeCancelled': 'Sign-in was cancelled.',
+    'login.nativeFailed': 'Sign-in did not complete. Please try again.',
     'meta.title.home': 'Senders — Jump spots',
     'meta.title.map': 'Map — Senders',
     'meta.title.login': 'Sign in — Senders',
@@ -707,6 +895,43 @@ const STRINGS = {
     'nav.terms': 'Terms of use',
     'nav.privacy': 'Privacy policy',
     'nav.contact': 'Contact',
+    'nav.settings': 'Settings',
+    'login.err.invalidCreds': 'Wrong email or password',
+    'login.err.emailInUse': 'This email is already registered. Sign in or reset your password.',
+    'login.err.otherCredential': 'This email is registered with a different sign-in method. Sign in the way you did last time.',
+    'login.err.weakPassword': 'The password is too weak. Choose a longer one',
+    'login.err.invalidEmail': 'The email address is not valid',
+    'login.err.missingPassword': 'Please enter a password',
+    'login.err.tooMany': 'Too many requests. Try again in a few minutes',
+    'login.err.network': 'Can\'t reach the server. Try again or use local mode',
+    'login.err.disabled': 'This account is disabled. Contact an admin.',
+    'login.err.opNotAllowed': 'This sign-in method is not enabled in Firebase yet (Authentication → Sign-in method).',
+    'login.err.resetExpired': 'The reset link has expired or is invalid. Request a new one',
+    'login.err.popupBlocked': 'The browser blocked the sign-in window. Allow pop-ups and try again.',
+    'login.err.unauthorizedDomain': 'This domain is not authorized for sign-in. Add it in Firebase → Authentication → Authorized domains.',
+    'login.err.recentLogin': 'For security, sign in again and then retry',
+    'login.err.emailLoginOff': 'Email and password sign-in is off. Use Google.',
+    'login.err.emailNotConfirmed': 'Please verify your email address before signing in',
+    'login.err.resetMaybeSent': 'If the email exists, a reset link was sent',
+    'login.err.samePassword': 'The new password must be different from the old one',
+    'login.err.noRecoverySession': 'No active reset session. Request a new email link',
+    'login.err.securityWait': 'For security, you can request a new link only after a few seconds',
+    'login.err.googleOff': 'Google sign-in is not available yet. Try again later.',
+    'login.err.generic': 'Something went wrong, try again',
+    'login.err.googleIncomplete': 'Sign-in wasn\'t completed. Try again with Google.',
+    'login.err.passMismatch': 'The passwords don\'t match',
+    'login.resolving': 'Signing in…',
+    'login.resetSent': 'If the email is registered, we sent a password reset link. Check your inbox.',
+    'login.localPassUpdated': 'If the email exists, the password was updated',
+    'login.passUpdatedLogin': 'Password updated. Sign in with the new password.',
+    'login.passUpdatedRedirect': 'Password updated. Redirecting…',
+    'meta.title.waiting': 'Waiting for approval — Senders',
+    'settings.title': 'Settings',
+    'settings.language': 'Language',
+    'settings.languageAuto': 'Currently following your device language. A choice here is saved.',
+    'settings.languageSaved': 'Your language choice is saved on this device.',
+    'account.delete.dialogTitle': 'Delete your account permanently?',
+    'account.delete.short': 'Permanently delete your account and all your content.',
     'nav.language': 'Language',
     'nav.menu': 'Info menu',
     'nav.primary': 'Main navigation',
@@ -1259,7 +1484,7 @@ const STRINGS = {
     'privacy.l5': 'Showing spots and stories to the community',
     'privacy.l6': 'Moderation, security, and support',
     'privacy.h3': 'Where data is stored',
-    'privacy.p3': 'Accounts and content are stored in Supabase (a secured cloud service). We do not sell your information to third parties.',
+    'privacy.p3': 'Accounts and content are stored in Google Firebase and Cloudflare (secured cloud services). We do not sell your information to third parties.',
     'privacy.h4': 'Your rights',
     'privacy.p4': 'You can ask to update or delete an account — contact us on Instagram. Community posts may remain in anonymous form after deletion.',
     'privacy.h5': 'Contact',
@@ -1345,14 +1570,55 @@ const STRINGS = {
   },
 };
 
-export function readLang() {
+for (const extra of [DATA_STRINGS, PAGE_STRINGS]) {
+  for (const lang of ['he', 'en']) Object.assign(STRINGS[lang], extra[lang]);
+}
+
+/** Cached device language from the native app (@capacitor/device); not a user choice. */
+export const DEVICE_LANG_KEY = 'senders-device-lang';
+export const LANGS = ['he', 'en'];
+
+/** Any language tag -> 'he' | 'en' ('he', 'iw', 'he-IL' -> he; everything else -> en); '' -> null. */
+export function normalizeLang(code) {
+  const raw = String(code || '').trim().toLowerCase().replace('_', '-');
+  if (!raw) return null;
+  return /^(he|iw)(-|$)/.test(raw) ? 'he' : 'en';
+}
+
+/** Priority: the user's saved choice > device language > fallback ('en'). */
+export function resolveLang({ saved, device, fallback = 'en' } = {}) {
+  if (LANGS.includes(saved)) return saved;
+  const list = Array.isArray(device) ? device : [device];
+  const first = list.find((d) => normalizeLang(d));
+  return first ? normalizeLang(first) : fallback;
+}
+
+export function dirFor(lang) {
+  return lang === 'he' ? 'rtl' : 'ltr';
+}
+
+function lsGet(key) {
   try {
-    const stored = localStorage.getItem(LANG_KEY);
-    if (stored === 'en' || stored === 'he') return stored;
+    return localStorage.getItem(key);
   } catch {
-    /* ignore */
+    return null;
   }
-  return 'he';
+}
+
+function navigatorLangs() {
+  if (typeof navigator === 'undefined') return [];
+  return [...(navigator.languages || []), navigator.language].filter(Boolean);
+}
+
+/** The saved choice, if the user picked one in Settings / the nav. */
+export function savedLang() {
+  const v = lsGet(LANG_KEY);
+  return LANGS.includes(v) ? v : null;
+}
+
+export function readLang() {
+  const deviceCached = lsGet(DEVICE_LANG_KEY);
+  return resolveLang({ saved: lsGet(LANG_KEY), device: deviceCached ? [deviceCached] : navigatorLangs() });
 }
 
 export function isEnglish() {
@@ -1367,11 +1633,54 @@ export function applyDocumentLang(lang = readLang()) {
   const root = document.documentElement;
   const next = lang === 'en' ? 'en' : 'he';
   root.setAttribute('lang', next);
-  root.setAttribute('dir', next === 'en' ? 'ltr' : 'rtl');
+  root.setAttribute('dir', dirFor(next));
   root.setAttribute('data-lang', next);
 }
 
-export function setLang(lang) {
+/**
+ * Native app: remember the device language (Device.getLanguageCode(), passed in as `getCode`) and,
+ * when the user never picked a language and it changes the result, apply it (reload once).
+ */
+export async function syncDeviceLang(getCode, { reload = () => window.location.reload() } = {}) {
+  let code = '';
+  try {
+    code = await getCode();
+  } catch {
+    return readLang();
+  }
+  const norm = normalizeLang(code);
+  if (!norm) return readLang();
+  const before = readLang();
+  try {
+    localStorage.setItem(DEVICE_LANG_KEY, norm);
+  } catch {
+    /* ignore */
+  }
+  const after = readLang();
+  if (!savedLang() && after !== before) {
+    applyDocumentLang(after);
+    reload();
+  }
+  return after;
+}
+
+const LEGAL_PAGES = ['privacy', 'terms', 'support', 'delete-account'];
+
+/** Legal pages exist as /<page>.html (Hebrew) and /en/<page>.html: the one matching the language. */
+export function legalHref(page, lang = readLang()) {
+  const name = String(page || '').replace(/^\/?(en\/)?/, '').replace(/\.html$/, '');
+  return lang === 'en' ? `/en/${name}.html` : `/${name}.html`;
+}
+
+function rewriteLegalLinks(root) {
+  root.querySelectorAll?.('a[href]').forEach((a) => {
+    if (a.hasAttribute('data-legal-fixed')) return;
+    const m = /^\/?(?:en\/)?([a-z-]+)\.html(#.*)?$/.exec(a.getAttribute('href') || '');
+    if (m && LEGAL_PAGES.includes(m[1])) a.setAttribute('href', legalHref(m[1]) + (m[2] || ''));
+  });
+}
+
+export function setLang(lang, { reload = true } = {}) {
   const next = lang === 'en' ? 'en' : 'he';
   try {
     localStorage.setItem(LANG_KEY, next);
@@ -1379,7 +1688,8 @@ export function setLang(lang) {
     /* ignore */
   }
   applyDocumentLang(next);
-  window.location.reload();
+  // Most screens render with t() at load: reloading applies the language everywhere at once.
+  if (reload) window.location.reload();
 }
 
 export function t(key, vars) {
@@ -1448,6 +1758,7 @@ export function applyI18n(root = document) {
     const key = el.getAttribute('data-i18n-title');
     if (key) el.setAttribute('title', t(key));
   });
+  rewriteLegalLinks(root);
   const search = document.getElementById('mapSearch');
   if (search) search.setAttribute('dir', readLang() === 'en' ? 'ltr' : 'rtl');
   const desc = document.querySelector('meta[name="description"]');
@@ -1456,4 +1767,4 @@ export function applyI18n(root = document) {
   }
 }
 
-applyDocumentLang();
+if (typeof document !== 'undefined') applyDocumentLang();

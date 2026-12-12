@@ -5,6 +5,24 @@ import {
   isAllowedMapHost,
   parseMapLink,
 } from './js/map-link.js';
+import { HttpError } from './server/http.js';
+import { handleAccountBootstrap, handleAccountDelete } from './server/account.js';
+import { handleSpotModerate, handleUserDelete, handleUserRole, handleUserStatus } from './server/admin.js';
+import { handleMediaDiscard, handleMediaUpload, serveMedia } from './server/media.js';
+import { handlePushRegister, handlePushSend } from './server/push.js';
+import { handleReelComment, handleReelDelete, handleReelPublish } from './server/reels.js';
+import { serviceAccount } from './server/context.js';
+
+/** GET /api/health: is this Worker wired (service account on the right project, R2 bound)? No secrets. */
+export function handleHealth(request, env) {
+  const sa = serviceAccount(env);
+  const project = String(env?.FIREBASE_PROJECT_ID || '').trim();
+  return {
+    backend: Boolean(sa && project && project === sa.project_id),
+    media: Boolean(env?.MEDIA),
+    project: project || sa?.project_id || null,
+  };
+}
 
 const MAX_REDIRECTS = 5;
 const MAX_URL_LEN = 2048;
@@ -22,19 +40,57 @@ const NAV_HEADERS = {
   'Cache-Control': 'no-cache',
 };
 
-const CORS = {
-  'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'POST, OPTIONS',
-  'access-control-allow-headers': 'content-type',
-};
+/**
+ * Origins that may call /api/* from a browser/WebView. The iOS/Android apps (Capacitor) run on
+ * capacitor://localhost (iOS) and https://localhost (Android). Override/extend with the Worker var
+ * ALLOWED_ORIGINS (comma separated; add a custom domain there once one is routed). docs/native-apps.md
+ */
+export const DEFAULT_ALLOWED_ORIGINS = [
+  'capacitor://localhost',
+  'https://localhost',
+  'http://localhost',
+  'http://localhost:5173',
+  'http://localhost:4173',
+  'https://senders-ops.ilay-zloof.workers.dev',
+  'https://senders-dev.ilay-zloof.workers.dev',
+];
 
-function json(body, status = 200) {
+export function allowedOrigins(env) {
+  const extra = String(env?.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  return new Set([...DEFAULT_ALLOWED_ORIGINS, ...extra]);
+}
+
+/**
+ * CORS headers for a request. Public endpoints (maps resolver) keep `*` for unknown origins, as
+ * before; authenticated endpoints (`strict`) only answer allowed origins.
+ */
+export function corsHeaders(request, env, { strict = false } = {}) {
+  const origin = request?.headers?.get?.('Origin') || '';
+  const allowed = origin && allowedOrigins(env).has(origin);
+  const headers = {
+    'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
+    'access-control-allow-headers': 'content-type, authorization, x-push-secret',
+    'access-control-max-age': '86400',
+  };
+  if (allowed) {
+    headers['access-control-allow-origin'] = origin;
+    headers.vary = 'Origin';
+  } else if (!strict) {
+    headers['access-control-allow-origin'] = '*';
+  }
+  return headers;
+}
+
+function json(body, status = 200, cors = corsHeaders(null, null)) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
-      ...CORS,
+      ...cors,
     },
   });
 }
@@ -269,17 +325,18 @@ async function readRequestUrl(request) {
   return form?.get('url') || '';
 }
 
-async function handleResolveMapsUrl(request) {
+async function handleResolveMapsUrl(request, env) {
+  const cors = corsHeaders(request, env);
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: CORS });
+    return new Response(null, { status: 204, headers: cors });
   }
   if (request.method !== 'POST') {
-    return json({ error: 'method' }, 405);
+    return json({ error: 'method' }, 405, cors);
   }
 
   const raw = await readRequestUrl(request);
   if (!raw) {
-    return json({ error: 'invalid' }, 400);
+    return json({ error: 'invalid' }, 400, cors);
   }
 
   try {
@@ -290,18 +347,18 @@ async function handleResolveMapsUrl(request) {
         lat: result.lat,
         lng: result.lng,
         name: result.name || '',
-      });
+      }, 200, cors);
     }
     if (result.error === 'invalid') {
-      return json({ error: 'invalid' }, 400);
+      return json({ error: 'invalid' }, 400, cors);
     }
     return json({
       url: result.url || '',
       error: 'no_coords',
       name: result.name || '',
-    }, 422);
+    }, 422, cors);
   } catch {
-    return json({ error: 'expand_failed' }, 502);
+    return json({ error: 'expand_failed' }, 502, cors);
   }
 }
 
@@ -309,11 +366,57 @@ function isMapsResolvePath(pathname) {
   return pathname === '/api/resolve-maps-url' || pathname === '/api/expand-map-url';
 }
 
+/**
+ * Authenticated JSON endpoints (Firebase ID token in Authorization: Bearer). Strict CORS: only the
+ * allowed origins (incl. the Capacitor apps) get CORS headers. docs/native-apps.md "Worker API".
+ */
+export const API_ROUTES = {
+  '/api/health': handleHealth,
+  '/api/account/bootstrap': handleAccountBootstrap,
+  '/api/account/delete': handleAccountDelete,
+  '/api/media/upload': handleMediaUpload,
+  '/api/media/discard': handleMediaDiscard,
+  '/api/reels/publish': handleReelPublish,
+  '/api/reels/delete': handleReelDelete,
+  '/api/reels/comment': handleReelComment,
+  '/api/admin/users/status': handleUserStatus,
+  '/api/admin/users/role': handleUserRole,
+  '/api/admin/users/delete': handleUserDelete,
+  '/api/admin/spots/moderate': handleSpotModerate,
+  '/api/push/register': handlePushRegister,
+  '/api/push/send': handlePushSend,
+};
+
+export async function handleApi(request, env, handler, ctx) {
+  const cors = corsHeaders(request, env, { strict: true });
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: cors });
+  }
+  try {
+    const out = await handler(request, env, ctx);
+    return json(out ?? { ok: true }, 200, cors);
+  } catch (err) {
+    if (err instanceof HttpError) {
+      if (err.status >= 500) console.error(JSON.stringify({ event: 'api_error', path: new URL(request.url).pathname, code: err.code, detail: err.detail }));
+      return json({ error: err.code }, err.status, cors);
+    }
+    console.error(JSON.stringify({ event: 'api_crash', path: new URL(request.url).pathname, message: String(err?.message || err) }));
+    return json({ error: 'server_error' }, 500, cors);
+  }
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (isMapsResolvePath(url.pathname)) {
-      return handleResolveMapsUrl(request);
+      return handleResolveMapsUrl(request, env);
+    }
+    const route = API_ROUTES[url.pathname];
+    if (route) {
+      return handleApi(request, env, route, ctx);
+    }
+    if (url.pathname.startsWith('/media/')) {
+      return serveMedia(request, env);
     }
     return env.ASSETS.fetch(request);
   },

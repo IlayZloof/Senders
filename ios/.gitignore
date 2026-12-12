@@ -1,0 +1,22 @@
+App/build
+App/Pods
+App/output
+App/App/public
+DerivedData
+xcuserdata
+
+# Cordova plugins for Capacitor
+capacitor-cordova-ios-plugins
+
+# Generated Config files
+App/App/capacitor.config.json
+App/App/config.xml
+
+# fastlane / gym output (ios/App/fastlane, .github/workflows/ios-release.yml)
+App/build_output
+App/fastlane/report.xml
+App/fastlane/Preview.html
+App/fastlane/screenshots
+App/fastlane/test_output
+App/vendor/bundle
+App/.bundle

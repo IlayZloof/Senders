@@ -1,0 +1,3 @@
+# APP_IDENTIFIER comes from the workflow (.github/workflows/ios-release.yml): co.aviz.senders.dev | co.aviz.senders
+app_identifier(ENV.fetch("APP_IDENTIFIER", "co.aviz.senders.dev"))
+team_id("6JUBUYK73K")

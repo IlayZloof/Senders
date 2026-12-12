@@ -1,0 +1,247 @@
+# Android app (Capacitor, docs/native-apps.md) -> Google Play internal testing.
+#   push to dev  -> co.aviz.senders.dev "Senders Dev" (config/dev.env, https://senders-dev.ilay-zloof.workers.dev)
+#   push to main -> co.aviz.senders     "Senders"     (config/prod.env, https://senders-ops.ilay-zloof.workers.dev)
+# Web-only changes (worker, rules, migration, docs) are skipped by paths-ignore; a newer push cancels the running one.
+#
+# Missing secrets never fail the run: the `config` job reports what is missing (warning annotations) and
+# the steps/jobs that need them are skipped. Secret names (values never in the repo), see the
+# docs/native-apps.md "Secrets" table:
+#   Firebase web config + Google client ids: NOT secrets, read from config/<env>.env (VITE_FIREBASE_*,
+#   VITE_GOOGLE_*_CLIENT_ID). dev = senders-aviz-dev (1080770441179), prod = senders-aviz (249607581768).
+#   An environment whose values are __MISSING_ placeholders is skipped with a warning; a dev app never
+#   falls back to the prod project.
+#   GOOGLE_SERVICES_JSON_DEV|_PROD (base64 google-services.json, never committed)  (optional: push)
+#   ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD, ANDROID_KEY_PASSWORD, ANDROID_KEY_ALIAS (signed AAB)
+#   PLAY_SERVICE_ACCOUNT_JSON                                          (Play upload)
+# versionCode = max(1010, 1000 + 10*run_number + run_attempt) (scripts/android-version.mjs).
+# Google Play's API cannot make an app's very first upload: do that once by hand in Play Console.
+name: Android release
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'worker.js'
+      - 'server/**'
+      - 'migration/**'
+      - 'firestore.rules'
+      - 'firestore.indexes.json'
+      - 'wrangler.jsonc'
+      - 'ios/**'
+      - '.github/workflows/deploy*.yml'
+      - '.github/workflows/ios-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref_name }}-${{ contains(github.event.head_commit.message, '[android-prod]') && 'prod' || 'env' }}
+  cancel-in-progress: true
+
+jobs:
+  config:
+    # dev/main pushes and manual runs; other branches only with [android] (dev) or [android-prod] (prod) in the head commit message.
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'dev' || github.ref_name == 'main' || contains(github.event.head_commit.message, '[android]') || contains(github.event.head_commit.message, '[android-prod]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      env_name: ${{ steps.check.outputs.env_name }}
+      can_build: ${{ steps.check.outputs.can_build }}
+      can_sign: ${{ steps.check.outputs.can_sign }}
+      can_upload: ${{ steps.check.outputs.can_upload }}
+    env:
+      ENV_NAME: ${{ (github.ref_name == 'main' || contains(github.event.head_commit.message, '[android-prod]')) && 'prod' || 'dev' }}
+      HAS_GOOGLE_SERVICES: ${{ (((github.ref_name == 'main' || contains(github.event.head_commit.message, '[android-prod]')) && secrets.GOOGLE_SERVICES_JSON_PROD || '') || (!(github.ref_name == 'main' || contains(github.event.head_commit.message, '[android-prod]')) && secrets.GOOGLE_SERVICES_JSON_DEV || '')) != '' }}
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      HAS_STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD != '' }}
+      HAS_KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+      HAS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+      HAS_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            config
+            scripts/firebase-config-status.mjs
+          sparse-checkout-cone-mode: false
+
+      - id: check
+        run: |
+          echo "env_name=$ENV_NAME" >> "$GITHUB_OUTPUT"
+          build=true; sign=true; upload=true
+          node scripts/firebase-config-status.mjs "$ENV_NAME" > "$RUNNER_TEMP/fb"
+          if ! grep -q '^firebase_ok=true$' "$RUNNER_TEMP/fb"; then
+            miss=$(sed -n 's/^missing=//p' "$RUNNER_TEMP/fb")
+            echo "::warning title=Android build skipped::config/${ENV_NAME}.env Firebase values are placeholders ($miss). Create the ${ENV_NAME} Firebase project and fill them in; dev apps never fall back to the prod project."
+            build=false
+          fi
+          [ "$HAS_GOOGLE_SERVICES" = true ] || echo "::warning title=Push off::GOOGLE_SERVICES_JSON_${ENV_NAME^^} not set: the app is built without push notifications."
+          missing=""
+          for v in KEYSTORE STORE_PW KEY_PW ALIAS; do
+            n="HAS_$v"; [ "${!n}" = true ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::warning title=Unsigned::Missing signing secrets (ANDROID_*):$missing. Building a debug APK only."
+            sign=false
+          fi
+          if [ "$sign" != true ] || [ "$HAS_PLAY" != true ]; then
+            [ "$HAS_PLAY" = true ] || echo "::warning title=No Play upload::PLAY_SERVICE_ACCOUNT_JSON not set."
+            upload=false
+          fi
+          { echo "can_build=$build"; echo "can_sign=$sign"; echo "can_upload=$upload"; } >> "$GITHUB_OUTPUT"
+
+  bundle:
+    needs: config
+    if: needs.config.outputs.can_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ENV_NAME: ${{ needs.config.outputs.env_name }}
+      CAN_SIGN: ${{ needs.config.outputs.can_sign }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Tests
+        run: npm test
+
+      - name: Pick the app from the branch
+        run: |
+          code=$(node scripts/android-version.mjs "${{ github.run_number }}" "${{ github.run_attempt }}")
+          version=$(node -p "require('./package.json').version")
+          if [ "$ENV_NAME" = prod ]; then
+            echo "APP_ID=co.aviz.senders" >> "$GITHUB_ENV"; echo "APP_LABEL=Senders" >> "$GITHUB_ENV"
+            echo "VERSION_NAME=${version}" >> "$GITHUB_ENV"
+          else
+            echo "APP_ID=co.aviz.senders.dev" >> "$GITHUB_ENV"; echo "APP_LABEL=Senders Dev" >> "$GITHUB_ENV"
+            echo "VERSION_NAME=${version}-dev.${code}" >> "$GITHUB_ENV"
+          fi
+          echo "VERSION_CODE=${code}" >> "$GITHUB_ENV"
+
+      - name: Firebase config for push (optional)
+        env:
+          GOOGLE_SERVICES_B64: ${{ (env.ENV_NAME == 'prod' && secrets.GOOGLE_SERVICES_JSON_PROD || '') || (env.ENV_NAME == 'dev' && secrets.GOOGLE_SERVICES_JSON_DEV || '') }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_B64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_B64" | base64 -d > android/app/google-services.json
+            # Sanity check: dev must be senders-aviz-dev / 1080770441179, prod senders-aviz / 249607581768
+            # (and equal to config/<env>.env), with a client for this package. Prints match/no-match only;
+            # a file for the wrong project or app fails the build (a dev app must never use prod's Firebase).
+            node --input-type=module -e '
+              import fs from "node:fs";
+              import { parseEnvFile } from "./scripts/firebase-config-status.mjs";
+              const expected = { dev: ["senders-aviz-dev", "1080770441179"], prod: ["senders-aviz", "249607581768"] }[process.env.ENV_NAME];
+              const cfg = parseEnvFile(fs.readFileSync(`config/${process.env.ENV_NAME}.env`, "utf8"));
+              const j = JSON.parse(fs.readFileSync("android/app/google-services.json", "utf8"));
+              const id = j.project_info?.project_id, num = j.project_info?.project_number;
+              const okProject = id === expected[0] && num === expected[1] && id === cfg.VITE_FIREBASE_PROJECT_ID && num === cfg.VITE_FIREBASE_MESSAGING_SENDER_ID;
+              const okApp = (j.client || []).some((c) => c.client_info?.android_client_info?.package_name === process.env.APP_ID);
+              console.log(`google-services.json: project ${okProject ? "match" : "NO MATCH"}, app ${okApp ? "match" : "NO MATCH"}`);
+              if (!okProject || !okApp) {
+                console.log(`::error title=google-services.json::GOOGLE_SERVICES_JSON_${process.env.ENV_NAME.toUpperCase()} is not for ${expected[0]} / ${process.env.APP_ID}`);
+                process.exit(1);
+              }
+            '
+            echo "VITE_PUSH_ENABLED=true" >> "$GITHUB_ENV"
+          else
+            echo "VITE_PUSH_ENABLED=false" >> "$GITHUB_ENV"
+          fi
+
+      # VITE_FIREBASE_* and VITE_GOOGLE_*_CLIENT_ID come from config/<env>.env (public, committed). Real env
+      # vars override config/<env>.env (vite.config.js). Public values only.
+      - name: Build the web app (config/${{ env.ENV_NAME }}.env)
+        env:
+          # Optional repo variables (not secrets): override of the API/share origin (e.g. a custom domain later);
+          # config/<env>.env already points at the workers.dev host. Empty = config/<env>.env.
+          VITE_APP_ORIGIN: ${{ (env.ENV_NAME == 'prod' && vars.APP_ORIGIN_PROD || '') || (env.ENV_NAME == 'dev' && vars.APP_ORIGIN_DEV || '') }}
+        run: |
+          npx vite build --mode "$ENV_NAME"
+          # Strict release check: secrets, the other environment's values or __MISSING_ placeholders fail.
+          node scripts/check-env-bundle.mjs "$ENV_NAME"
+
+      - name: App web bundle + Capacitor sync
+        env:
+          SENDERS_ENV: ${{ env.ENV_NAME }}
+        run: |
+          node scripts/prepare-native-web.mjs
+          npx cap sync android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Android SDK (add platform 37 + build-tools)
+        run: |
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          mgr=$(ls -d "$sdk"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$mgr" --licenses > /dev/null || true
+          "$mgr" "platforms;android-37.0" "build-tools;37.0.0" "platform-tools" > /dev/null
+
+      - name: Debug APK (no signing secrets)
+        if: env.CAN_SIGN != 'true'
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug -PAPP_ID="$APP_ID" -PAPP_LABEL="$APP_LABEL" \
+            -PVERSION_CODE="$VERSION_CODE" -PVERSION_NAME="$VERSION_NAME"
+          mkdir -p "$RUNNER_TEMP/out"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/out/$APP_ID-$VERSION_CODE-debug.apk"
+
+      - name: Upload key (from secrets)
+        if: env.CAN_SIGN == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+
+      - name: Signed AAB
+        if: env.CAN_SIGN == 'true'
+        working-directory: android
+        env:
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon bundleRelease -PAPP_ID="$APP_ID" -PAPP_LABEL="$APP_LABEL" \
+            -PVERSION_CODE="$VERSION_CODE" -PVERSION_NAME="$VERSION_NAME"
+          mkdir -p "$RUNNER_TEMP/out"
+          cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/out/$APP_ID-$VERSION_CODE.aab"
+
+      - name: Remove the upload key and Firebase config
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks" android/app/google-services.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_ID }}-${{ env.VERSION_CODE }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 7
+
+      - name: Upload to Google Play (internal testing)
+        if: needs.config.outputs.can_upload == 'true'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: ${{ env.APP_ID }}
+          releaseFiles: ${{ runner.temp }}/out/${{ env.APP_ID }}-${{ env.VERSION_CODE }}.aab
+          track: internal
+          status: completed
+
+      - name: Explain a Play upload failure
+        if: failure() && needs.config.outputs.can_upload == 'true'
+        run: |
+          echo "::error title=Play upload failed::If Play says the package was not found, ${APP_ID} has never had a bundle uploaded: the FIRST bundle must be uploaded by hand in Play Console (Internal testing > Create release). Wrong key: check Play Console > App integrity > upload key. Version code used: re-run (run_attempt adds 1). The AAB is in this run's artifacts."

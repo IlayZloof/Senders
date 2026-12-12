@@ -1,46 +1,113 @@
-import { createClient } from '@supabase/supabase-js';
+/**
+ * Senders data layer. Cloud = Firebase Auth + Firestore (js/firebase.js, firestore.rules), media on
+ * Cloudflare R2 through the Worker (/api/media/upload, /media/*), privileged actions through the
+ * Worker's /api/* (server/). Without a Firebase config (local dev, __MISSING_ placeholders) the app
+ * runs in local mode on localStorage, as before. Field names are snake_case; Firestore Timestamps are
+ * turned into ISO strings on read (fromDoc).
+ */
+import {
+  GoogleAuthProvider,
+  OAuthProvider,
+  confirmPasswordReset,
+  createUserWithEmailAndPassword,
+  getRedirectResult,
+  onAuthStateChanged,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
+  revokeAccessToken,
+  sendPasswordResetEmail,
+  signInWithCredential,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut as firebaseSignOut,
+  updatePassword as firebaseUpdatePassword,
+  updateProfile as firebaseUpdateProfile,
+} from 'firebase/auth';
+import {
+  Timestamp,
+  collection,
+  deleteDoc,
+  doc,
+  documentId,
+  getDoc,
+  getDocs,
+  limit as qLimit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
 import seedSpots from '../data/seed-spots.json';
 import deletedSpotIdsSeed from '../data/deleted-spots.json';
 import { normalizeRocks, RETIRED_MEDIA_SRCS } from './spots-util.js';
 import {
   hiddenSpotIdSet, filterBySpotVisibility, liveDisplayName, liveSpotName, applyLiveNames,
   videoContentType, validateVideoFile, uploadErrorMessage, MAX_VIDEO_BYTES, VIDEO_ERR, clearWebmAlphaFlag,
-  classifySignUpResult, isAlreadyRegisteredAuthError,
+  withoutBlockedUsers, buildReportRow, isGenericDisplayName,
 } from './data-guards.js';
 
 import { reportMissingSchema } from './missing-feature.js';
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
+import { isOwnerEmail, isVerifiedOwner } from './owners.js';
+import { STRINGS, readLang, t } from './i18n.js';
+import { apiUrl, isNative, nativePlatform, publicUrl } from './native/platform.js';
+import { configured, firebaseAuth, firebaseDb, readFirebaseConfig, waitForAuthReady } from './firebase.js';
+
 const ADMIN_EMAILS = (
-  import.meta.env.VITE_ADMIN_EMAIL || 'ilay.zloof@gmail.com'
+  configured(import.meta.env.VITE_ADMIN_EMAIL) || 'ilay.zloof@gmail.com'
 )
   .split(',')
   .map((email) => email.trim().toLowerCase())
   .filter(Boolean);
-const hasSupabase = Boolean(SUPABASE_URL && SUPABASE_KEY);
+const hasCloud = Boolean(readFirebaseConfig());
+/** Firebase Auth / Firestore of this build's project (null in local mode). */
+const auth = hasCloud ? firebaseAuth() : null;
+const db = hasCloud ? firebaseDb() : null;
 
 function isAdminEmail(email) {
   return ADMIN_EMAILS.includes((email || '').toLowerCase());
 }
 
-export const supabase = hasSupabase
-  ? createClient(SUPABASE_URL, SUPABASE_KEY, {
-      auth: {
-        flowType: 'pkce',
-        detectSessionInUrl: true,
-        persistSession: true,
-        autoRefreshToken: true,
-      },
-    })
-  : null;
+/** Firestore Timestamp (anywhere in a value) -> ISO string, so the UI keeps getting strings. */
+function plain(value) {
+  if (value instanceof Timestamp) return value.toDate().toISOString();
+  if (Array.isArray(value)) return value.map(plain);
+  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, plain(v)]));
+  }
+  return value;
+}
+
+/** Document snapshot -> plain row { id, ...fields } (null when missing). */
+function fromDoc(snap) {
+  if (!snap?.exists()) return null;
+  return { id: snap.id, ...plain(snap.data()) };
+}
+
+function rowsOf(qs) {
+  return qs.docs.map(fromDoc).filter(Boolean);
+}
+
+const byNewest = (field = 'created_at') => (a, b) => new Date(b[field] || 0) - new Date(a[field] || 0);
+
+/** Run `fn(chunk)` over chunks of 30 (Firestore `in` limit) and concatenate the rows. */
+async function inChunks(values, fn) {
+  const list = [...new Set((values || []).filter(Boolean).map(String))];
+  const out = [];
+  for (let i = 0; i < list.length; i += 30) out.push(...(await fn(list.slice(i, i + 30))));
+  return out;
+}
 
 const CLOUD_DOWN_KEY = 'sendit_cloud_down';
 /**
  * A single failed fetch (flaky mobile network, request aborted by navigation,
  * Safari "Load failed") used to flip the whole tab into offline/local mode
- * forever: getSession() then ignored the real Supabase login and every gated
+ * forever: getSession() then ignored the real cloud login and every gated
  * page bounced to login. The flag now expires quickly and is cleared as soon as
- * Supabase answers again.
+ * the cloud answers again.
  */
 const CLOUD_DOWN_TTL_MS = 30_000;
 
@@ -77,15 +144,17 @@ function isCloudUnreachable() {
 }
 
 function useCloud() {
-  return Boolean(supabase) && !isCloudUnreachable();
+  return hasCloud && !isCloudUnreachable();
 }
 
 function isNetworkFetchError(err) {
   if (!err) return false;
   const name = String(err.name || '');
+  const code = String(err.code || '');
   const msg = String(err.message || err.error_description || err.details || '').toLowerCase();
   const causeMsg = String(err.cause?.message || '').toLowerCase();
-  if (name === 'AuthRetryableFetchError') return true;
+  if (code === 'auth/network-request-failed' || code === 'unavailable' || code === 'network') return true;
+  if (msg.includes('client is offline')) return true;
   if (err.status === 0) return true;
   if (name === 'TypeError' && (msg.includes('fetch') || msg.includes('network'))) return true;
   return (
@@ -133,7 +202,7 @@ function write(key, data) {
   } catch (err) {
     const quota = err?.name === 'QuotaExceededError' || err?.code === 22 || err?.code === 1014;
     if (quota) {
-      throw new Error('אין מספיק מקום במכשיר. נסו בלי תמונה או תמונה קטנה יותר.');
+      throw new Error(t('err.storageFull'));
     }
     throw err;
   }
@@ -143,8 +212,9 @@ function uid() {
   return crypto.randomUUID();
 }
 
-export function isSupabaseMode() {
-  return hasSupabase;
+/** True when this build talks to Firebase (false = local mode on localStorage). */
+export function isCloudMode() {
+  return hasCloud;
 }
 
 export function getAdminEmail() {
@@ -168,8 +238,9 @@ export function isAdmin(profile, authUser) {
   return shouldBeAdmin(profile, authUser);
 }
 
+/** Status a new account gets: owners (VITE_ADMIN_EMAIL) are promoted by the Worker, everyone else waits. */
 export function newAccountStatus(email) {
-  return isAdminEmail(email) ? 'active' : 'disabled';
+  return isAdminEmail(email) ? 'active' : 'pending';
 }
 
 export function hasApprovedAccess(profile, authUser) {
@@ -229,17 +300,20 @@ function ensureLocalInvitations() {
   return read(LS_INVITATIONS, []);
 }
 
+/** Admin only (rules): an open invitation for this email. */
 export async function isEmailInvited(email) {
   const normalized = (email || '').toLowerCase();
   if (!normalized) return false;
   if (isAdminEmail(normalized)) return true;
 
   if (useCloud()) {
-    const { data, error } = await supabase.rpc('check_invitation', {
-      invite_email: normalized,
-    });
-    if (error) throw error;
-    return Boolean(data);
+    try {
+      const qs = await getDocs(query(collection(db, 'invitations'), where('email', '==', normalized)));
+      return rowsOf(qs).some((i) => !i.used_at);
+    } catch (err) {
+      if (err?.code === 'permission-denied') return false;
+      throw err;
+    }
   }
 
   ensureLocalInvitations();
@@ -265,7 +339,13 @@ async function touchLastLogin(userId) {
   invalidateSessionCache();
   const now = new Date().toISOString();
   if (useCloud()) {
-    await supabase.from('profiles').update({ last_login_at: now }).eq('id', userId);
+    const email = auth?.currentUser?.email || null;
+    try {
+      await updateDoc(doc(db, 'accounts', userId), { last_login_at: serverTimestamp(), email });
+    } catch (err) {
+      if (err?.code !== 'not-found') return;
+      await setDoc(doc(db, 'accounts', userId), { email, created_at: serverTimestamp(), last_login_at: serverTimestamp() }).catch(() => {});
+    }
     return;
   }
   const users = read(LS_USERS);
@@ -290,7 +370,7 @@ async function logAudit(action, targetUserId, details = '') {
   };
 
   if (useCloud()) {
-    await supabase.from('audit_log').insert(entry);
+    await setDoc(doc(db, 'audit_log', entry.id), { ...entry, created_at: serverTimestamp() }).catch(() => {});
     return;
   }
 
@@ -307,38 +387,83 @@ function authDisplayName(authUser, fallback) {
     meta.name ||
     meta.display_name ||
     (authUser?.email ? authUser.email.split('@')[0] : '') ||
-    'משתמש'
+    t('common.user')
   );
 }
 
+/**
+ * profiles/{uid} for the signed-in user. A new account is created by the Worker
+ * (/api/account/bootstrap: pending profile, invitation used, owners promoted); if the Worker can't be
+ * reached the app creates the pending profile itself (rules allow exactly that). Owners whose
+ * profile is not admin yet ask the Worker again (it checks OWNER_EMAILS + a verified email).
+ */
 async function ensureProfileForAuthUser(authUser, displayName) {
   let profile = await getProfile(authUser.id);
   const email = profileEmail(profile, authUser);
 
   if (!profile) {
-    // The database decides is_admin/status (new non-admin accounts start
-    // 'disabled' until an admin approves them — migration 020). We only send
-    // the basic fields and read back what the DB actually stored.
-    const newProfile = {
-      id: authUser.id,
-      display_name: authDisplayName(authUser, displayName),
-      email,
-      created_at: authUser.created_at || new Date().toISOString(),
-    };
-    const { data, error } = await supabase
-      .from('profiles')
-      .insert(newProfile)
-      .select()
-      .single();
-    if (error) throw error;
-    profile = data || {
-      ...newProfile,
-      is_admin: isAdminEmail(email),
-      status: newAccountStatus(email),
-    };
+    try {
+      await callWorkerApi('/api/account/bootstrap', { display_name: authDisplayName(authUser, displayName) });
+    } catch {
+      /* Worker unreachable: create the pending profile directly below */
+    }
+    profile = await getProfile(authUser.id);
+    if (!profile) {
+      const newProfile = {
+        id: authUser.id,
+        display_name: authDisplayName(authUser, displayName).slice(0, PROFILE_NAME_MAX),
+        bio: '',
+        avatar_url: '',
+        // Verified owners (js/owners.js, enforced by firestore.rules) start approved.
+        status: isVerifiedOwner(auth?.currentUser) ? 'active' : 'pending',
+        is_admin: false,
+      };
+      await setDoc(doc(db, 'profiles', authUser.id), { ...newProfile, created_at: serverTimestamp() });
+      await setDoc(doc(db, 'accounts', authUser.id), {
+        email: auth?.currentUser?.email || null,
+        created_at: serverTimestamp(),
+        last_login_at: serverTimestamp(),
+      }).catch(() => {});
+      profile = { ...newProfile, created_at: new Date().toISOString() };
+    }
+  }
+  if (profile?.status === 'pending' && isVerifiedOwner(auth?.currentUser)) {
+    // Owner still waiting (signed up before the auto-approval, or the Worker made it pending):
+    // rules allow exactly pending -> active on the owner's own profile.
+    try {
+      await updateDoc(doc(db, 'profiles', authUser.id), { status: 'active' });
+      profile = { ...profile, status: 'active' };
+    } catch {
+      /* rules refused (e.g. email not verified yet): stays on the waiting page */
+    }
+  } else if (profile && isAdminEmail(email) && (!profile.is_admin || profile.status !== 'active')) {
+    try {
+      await callWorkerApi('/api/account/bootstrap', {});
+      profile = (await getProfile(authUser.id)) || profile;
+    } catch {
+      /* the UI still treats the owner email as admin; rules/Worker decide what is allowed */
+    }
   }
 
   return profile;
+}
+
+/**
+ * Waiting page re-check: an owner who just verified their email (or whose token predates it) gets a
+ * fresh ID token, so the next getSession() can flip their pending profile to active (rules read
+ * email_verified from the token). No-op for everyone else.
+ */
+export async function recheckApproval() {
+  const user = auth?.currentUser;
+  if (user && isOwnerEmail(user.email)) {
+    try {
+      if (!user.emailVerified) await user.reload();
+      if (auth.currentUser?.emailVerified) await auth.currentUser.getIdToken(true);
+    } catch {
+      /* offline: try again on the next check */
+    }
+  }
+  invalidateSessionCache();
 }
 
 // ─── Auth ───
@@ -353,62 +478,37 @@ function getLocalSession() {
   return { user, profile: withCachedAvatar(user) };
 }
 
-function authSessionUsable(session) {
-  return Boolean(session?.user?.id && session?.access_token);
+
+
+
+/** The Firebase user in the shape the pages use (id, email, user_metadata). */
+function authUserOf(user) {
+  if (!user) return null;
+  return {
+    id: user.uid,
+    email: user.email || '',
+    aud: 'authenticated',
+    role: 'authenticated',
+    created_at: user.metadata?.creationTime ? new Date(user.metadata.creationTime).toISOString() : null,
+    providers: (user.providerData || []).map((p) => p.providerId),
+    user_metadata: {
+      display_name: user.displayName || '',
+      full_name: user.displayName || '',
+      avatar_url: user.photoURL || '',
+    },
+  };
 }
 
-function authSessionExpired(session) {
-  const exp = Number(session?.expires_at || 0);
-  if (!exp) return false;
-  return exp * 1000 <= Date.now() + 20_000;
-}
-
-/** Same live JWT the rest of the app should use — refresh once if missing/expired. */
-async function readSupabaseAuthSession() {
-  if (!supabase) return null;
-
-  let session = null;
-  try {
-    const { data, error } = await supabase.auth.getSession();
-    if (error && isNetworkFetchError(error)) throw error;
-    session = data?.session || null;
-  } catch (err) {
-    if (isNetworkFetchError(err)) throw err;
-  }
-
-  if (authSessionUsable(session) && !authSessionExpired(session)) {
-    return session;
-  }
-
-  try {
-    const { data, error } = await supabase.auth.refreshSession();
-    if (!error && authSessionUsable(data?.session)) return data.session;
-  } catch (err) {
-    if (isNetworkFetchError(err)) throw err;
-  }
-
-  try {
-    const { data, error } = await supabase.auth.getSession();
-    if (error && isNetworkFetchError(error)) throw error;
-    if (authSessionUsable(data?.session)) return data.session;
-  } catch (err) {
-    if (isNetworkFetchError(err)) throw err;
-  }
-
-  return null;
-}
-
-function sessionFromAuth(authSession, profile) {
-  const authUser = authSession.user;
+function sessionFromAuth(authUser, accessToken, profile) {
   const email = profileEmail(profile, authUser);
   return {
     user: authUser,
-    accessToken: authSession.access_token,
+    accessToken,
     profile: profile
       ? { ...profile, email: profile.email || authUser.email }
       : {
           id: authUser.id,
-          display_name: authUser.user_metadata?.display_name || 'משתמש',
+          display_name: authUser.user_metadata?.display_name || t('common.user'),
           email: authUser.email,
           is_admin: isAdminEmail(email),
           status: newAccountStatus(email),
@@ -420,7 +520,7 @@ function sessionFromAuth(authSession, profile) {
 /**
  * getSession() is called several times per page load (nav gate, page script,
  * canUseSite() inside every data loader, admin checks…). Each call used to hit
- * Supabase for the profile row, so a single page made 3–5 sequential profile
+ * Firestore for the profile row, so a single page made 3–5 sequential profile
  * round-trips before showing anything. Share one in-flight/just-resolved
  * result for a few seconds; any auth change or profile write invalidates it.
  */
@@ -431,14 +531,30 @@ export function invalidateSessionCache() {
   sessionMemo = null;
 }
 
-if (supabase) {
+const authListeners = new Set();
+if (auth) {
+  let first = true;
   try {
-    supabase.auth.onAuthStateChange((event) => {
-      if (event !== 'INITIAL_SESSION') invalidateSessionCache();
+    onAuthStateChanged(auth, (user) => {
+      if (!first) invalidateSessionCache();
+      first = false;
+      for (const fn of authListeners) {
+        try {
+          fn(user ? authUserOf(user) : null);
+        } catch {
+          /* a listener's problem */
+        }
+      }
     });
   } catch {
     /* ignore */
   }
+}
+
+/** Subscribe to sign-in / sign-out (login page). Returns an unsubscribe function. */
+export function onAuthChange(fn) {
+  authListeners.add(fn);
+  return () => authListeners.delete(fn);
 }
 
 export function getSession() {
@@ -463,25 +579,12 @@ export function getSession() {
 async function getSessionUncached() {
   if (useCloud()) {
     try {
-      const authSession = await readSupabaseAuthSession();
-      if (authSessionUsable(authSession)) {
-        const authUser = authSession.user;
-        let profile = await ensureProfileForAuthUser(authUser);
-
-        const email = profileEmail(profile, authUser);
-        const needsAdmin = isAdminEmail(email) && !profile?.is_admin;
-        const needsEmail = profile && !profile.email && authUser.email;
-
-        if (needsAdmin || needsEmail) {
-          const patch = {};
-          if (needsAdmin) patch.is_admin = true;
-          if (needsEmail) patch.email = authUser.email;
-          await supabase.from('profiles').update(patch).eq('id', authUser.id);
-          profile = { ...profile, ...patch };
-        }
-
+      const user = await waitForAuthReady();
+      if (user) {
+        const authUser = authUserOf(user);
+        const [profile, accessToken] = await Promise.all([ensureProfileForAuthUser(authUser), user.getIdToken()]);
         clearCloudUnreachable();
-        return sessionFromAuth(authSession, profile);
+        return sessionFromAuth(authUser, accessToken, profile);
       }
     } catch (err) {
       if (!isNetworkFetchError(err)) throw err;
@@ -489,9 +592,9 @@ async function getSessionUncached() {
     }
   }
 
-  // Local guest profile must not look like a Supabase login while cloud is live
-  // (nav avatar vs publish JWT). Only use it offline / without Supabase.
-  if (!hasSupabase || isCloudUnreachable()) {
+  // Local guest profile must not look like a cloud login while Firebase is live
+  // (nav avatar vs publish token). Only use it offline / without Firebase.
+  if (!hasCloud || isCloudUnreachable()) {
     return getLocalSession();
   }
   return null;
@@ -592,33 +695,137 @@ export function consumeAuthRedirect(fallback = 'index.html') {
   return safeAppPath(fallback, 'index.html');
 }
 
-/** Canonical OAuth callback — no query string, so Supabase allow-list matches. */
+/** Where web sign-in returns (Google/Apple redirect fallback, password-reset continue URL). */
 export function authCallbackUrl() {
   return `${window.location.origin}/login.html`;
 }
 
+/** Native Google/Apple sign-in module (iOS/Android app only; never loaded on the website). */
+function loadNativeAuth() {
+  return import('./native/auth.js');
+}
+
+/** Whether the Google button should show: always on the web, in the app only when configured. */
+export async function googleSignInAvailable() {
+  if (!hasCloud) return false;
+  if (!isNative()) return true;
+  try {
+    return Boolean((await loadNativeAuth()).nativeGoogleConfig());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether "Sign in with Apple" should show: in the iOS app always (App Store guideline 4.8, the app
+ * offers Google); on the website only when VITE_APPLE_WEB_ENABLED=true (needs the Apple provider +
+ * Services ID in Firebase Auth, docs/native-apps.md); never in the Android app.
+ */
+export function appleSignInAvailable() {
+  if (!hasCloud) return false;
+  if (isNative()) return nativePlatform() === 'ios';
+  return String(import.meta.env.VITE_APPLE_WEB_ENABLED || '') === 'true';
+}
+
+async function afterIdTokenSignIn(user) {
+  if (!user) return;
+  invalidateSessionCache();
+  try {
+    await touchLastLogin(user.uid || user.id);
+  } catch {
+    /* best effort */
+  }
+}
+
+/** Website: popup first; blocked popups (Safari, in-app browsers) fall back to a full-page redirect. */
+async function webProviderSignIn(provider, redirectPath) {
+  rememberAuthRedirect(redirectPath);
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    await afterIdTokenSignIn(cred.user);
+    return { native: false, signedIn: true, user: authUserOf(cred.user) };
+  } catch (err) {
+    const code = String(err?.code || '');
+    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment' || code === 'auth/web-storage-unsupported') {
+      await signInWithRedirect(auth, provider);
+      return { native: false, redirected: true };
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw Object.assign(new Error('native_cancelled'), { code: 'native_cancelled', cause: err });
+    }
+    throw err;
+  }
+}
+
+/** Login page: finish a redirect sign-in (fallback path). Resolves to true when one completed. */
+export async function completeRedirectSignIn() {
+  if (!auth || isNative()) return false;
+  try {
+    const result = await getRedirectResult(auth);
+    if (!result?.user) return false;
+    await afterIdTokenSignIn(result.user);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function signInWithGoogle(redirectPath = 'index.html') {
-  if (!supabase) {
-    throw new Error('התחברות עם Google דורשת חיבור ל-Supabase');
+  if (!hasCloud) {
+    throw new Error(t('err.googleNeedsServer'));
   }
 
-  rememberAuthRedirect(redirectPath);
-  const redirectTo = authCallbackUrl();
-  const { error } = await supabase.auth.signInWithOAuth({
-    provider: 'google',
-    options: {
-      redirectTo,
-      queryParams: { prompt: 'select_account' },
-    },
-  });
-  if (error) throw error;
+  if (isNative()) {
+    // In the app: OS account picker -> Google ID token -> Firebase credential (like Freestyle).
+    const { googleCredential } = await loadNativeAuth();
+    const cred = await signInWithCredential(auth, await googleCredential());
+    await afterIdTokenSignIn(cred.user);
+    return { native: true, user: authUserOf(cred.user) };
+  }
+
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  return webProviderSignIn(provider, redirectPath);
+}
+
+export async function signInWithApple(redirectPath = 'index.html') {
+  if (!hasCloud) {
+    throw new Error(t('err.appleNeedsServer'));
+  }
+  if (isNative()) {
+    const { appleCredential } = await loadNativeAuth();
+    const signIn = await appleCredential();
+    const cred = await signInWithCredential(auth, signIn.credential);
+    const user = authUserOf(cred.user);
+    // Apple gives the name only on the first sign-in; keep it if the profile has a generated name.
+    if (signIn.name) {
+      try {
+        await firebaseUpdateProfile(cred.user, { displayName: signIn.name.slice(0, PROFILE_NAME_MAX) }).catch(() => {});
+        const profile = await ensureProfileForAuthUser(user, signIn.name);
+        const generated = !profile?.display_name
+          || isGenericDisplayName(profile.display_name)
+          || profile.display_name === String(user.email || '').split('@')[0];
+        if (generated) {
+          await updateDoc(doc(db, 'profiles', user.id), { display_name: signIn.name.slice(0, PROFILE_NAME_MAX) });
+        }
+      } catch {
+        /* keep the generated name */
+      }
+    }
+    await afterIdTokenSignIn(cred.user);
+    return { native: true, user };
+  }
+  const provider = new OAuthProvider('apple.com');
+  provider.addScope('email');
+  provider.addScope('name');
+  return webProviderSignIn(provider, redirectPath);
 }
 
 function signUpLocal(normalizedEmail, password, displayName) {
   const isAdminUser = isAdminEmail(normalizedEmail);
   const users = read(LS_USERS);
   if (users.some((u) => u.email === normalizedEmail)) {
-    throw new Error('כתובת האימייל כבר רשומה. התחברו או אפסו סיסמה.');
+    throw new Error(t('err.emailInUse'));
   }
 
   const user = {
@@ -643,9 +850,9 @@ function signInLocal(normalizedEmail, password, { fromCloudFallback = false } = 
   const user = users.find((u) => u.email === normalizedEmail && u.password === password);
   if (!user) {
     if (fromCloudFallback) {
-      throw new Error('לא מצליחים להתחבר לשרת. נסו שוב או הירשמו במצב מקומי');
+      throw new Error(t('err.serverUnreachableSignup'));
     }
-    throw new Error('אימייל או סיסמה שגויים');
+    throw new Error(t('err.badCredentials'));
   }
   if (isAdminEmail(normalizedEmail)) user.is_admin = true;
   user.last_login_at = new Date().toISOString();
@@ -660,46 +867,27 @@ export async function signUp(email, password, displayName) {
 
   if (useCloud()) {
     try {
-      const { data, error } = await supabase.auth.signUp({
-        email: normalizedEmail,
-        password,
-        options: { data: { display_name: displayName } },
-      });
-      if (error) {
-        if (isNetworkFetchError(error)) {
-          markCloudUnreachable();
-          return signUpLocal(normalizedEmail, password, displayName);
-        }
-        if (isAlreadyRegisteredAuthError(error)) {
-          throw Object.assign(new Error('כתובת האימייל כבר רשומה. התחברו או אפסו סיסמה.'), {
-            code: 'user_already_exists',
-            cause: error,
-          });
-        }
-        throw error;
-      }
-      const kind = classifySignUpResult(data);
-      if (kind === 'already_registered') {
-        throw Object.assign(new Error('כתובת האימייל כבר רשומה. התחברו או אפסו סיסמה.'), {
-          code: 'user_already_exists',
-        });
-      }
-      if (data?.user && kind !== 'empty') {
-        // is_admin/status are set by the database (migration 020), not the client.
-        const { error: profileErr } = await supabase.from('profiles').upsert({
-          id: data.user.id,
-          display_name: displayName,
-          email: normalizedEmail,
-        });
-        if (!profileErr && data.session) {
-          await touchLastLogin(data.user.id);
-        }
-      }
-      return data;
+      const cred = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
+      const name = String(displayName || '').trim().slice(0, PROFILE_NAME_MAX);
+      if (name) await firebaseUpdateProfile(cred.user, { displayName: name }).catch(() => {});
+      // Pending profile + account (Worker bootstrap, or directly); status/admin are never the client's.
+      const authUser = authUserOf(cred.user);
+      await ensureProfileForAuthUser(authUser, name);
+      await touchLastLogin(cred.user.uid);
+      // Firebase signs the new user in right away: there is a session (no confirm-email step).
+      return { user: authUser, session: { userId: cred.user.uid } };
     } catch (err) {
-      if (!isNetworkFetchError(err)) throw err;
-      markCloudUnreachable();
-      return signUpLocal(normalizedEmail, password, displayName);
+      if (isNetworkFetchError(err)) {
+        markCloudUnreachable();
+        return signUpLocal(normalizedEmail, password, displayName);
+      }
+      if (err?.code === 'auth/email-already-in-use') {
+        throw Object.assign(new Error(t('err.emailInUse')), {
+          code: 'user_already_exists',
+          cause: err,
+        });
+      }
+      throw err;
     }
   }
 
@@ -708,38 +896,19 @@ export async function signUp(email, password, displayName) {
 
 export async function signIn(email, password) {
   invalidateSessionCache();
-  const normalizedEmail = email.toLowerCase();
-  const isAdminUser = isAdminEmail(normalizedEmail);
+  const normalizedEmail = String(email || '').trim().toLowerCase();
 
   if (useCloud()) {
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: normalizedEmail,
-        password,
-      });
-      if (error) {
-        if (isNetworkFetchError(error)) {
-          markCloudUnreachable();
-          return signInLocal(normalizedEmail, password, { fromCloudFallback: true });
-        }
-        throw error;
-      }
-      if (data.user) {
-        const profile = await getProfile(data.user.id);
-
-        if (isAdminUser) {
-          await supabase
-            .from('profiles')
-            .update({ is_admin: true, email: normalizedEmail })
-            .eq('id', data.user.id);
-        }
-        await touchLastLogin(data.user.id);
-      }
-      return data;
+      const cred = await signInWithEmailAndPassword(auth, normalizedEmail, password);
+      await touchLastLogin(cred.user.uid);
+      return { user: authUserOf(cred.user), session: { userId: cred.user.uid } };
     } catch (err) {
-      if (!isNetworkFetchError(err)) throw err;
-      markCloudUnreachable();
-      return signInLocal(normalizedEmail, password, { fromCloudFallback: true });
+      if (isNetworkFetchError(err)) {
+        markCloudUnreachable();
+        return signInLocal(normalizedEmail, password, { fromCloudFallback: true });
+      }
+      throw err;
     }
   }
 
@@ -748,9 +917,21 @@ export async function signIn(email, password) {
 
 export async function signOut() {
   invalidateSessionCache();
-  if (useCloud()) {
+  if (isNative()) {
     try {
-      await supabase.auth.signOut();
+      const { nativeSignOut } = await loadNativeAuth();
+      if (String(import.meta.env.VITE_PUSH_ENABLED || '') === 'true') {
+        const push = await import('./native/push.js');
+        await push.unregisterPushToken(forgetPushToken).catch(() => {});
+      }
+      await nativeSignOut();
+    } catch {
+      /* native session cleanup is best effort */
+    }
+  }
+  if (auth) {
+    try {
+      await firebaseSignOut(auth);
     } catch (err) {
       if (!isNetworkFetchError(err)) throw err;
       markCloudUnreachable();
@@ -760,44 +941,285 @@ export async function signOut() {
   invalidateSessionCache();
 }
 
+/** Sign-out: delete this device's push_tokens doc (id = sha256 of the registered token; owner-only rule). */
+async function forgetPushToken(token) {
+  if (!db || !token || !auth?.currentUser) return;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(token)));
+  const id = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  await deleteDoc(doc(db, 'push_tokens', id)).catch(() => {});
+}
+
+// ---- Report & block (migration 025, docs/native-apps.md "Moderation") ----
+
+let blockedMemo = null; // { userId, at, promise }
+const BLOCKED_TTL_MS = 30_000;
+
+async function currentCloudUserId() {
+  if (!useCloud()) return '';
+  try {
+    return (await waitForAuthReady())?.uid || '';
+  } catch {
+    return '';
+  }
+}
+
+/** Set of user ids the signed-in viewer blocked (empty when signed out). */
+export async function getBlockedUserIds() {
+  const userId = await currentCloudUserId();
+  if (!userId) return new Set();
+  if (blockedMemo && blockedMemo.userId === userId && Date.now() - blockedMemo.at < BLOCKED_TTL_MS) {
+    return blockedMemo.promise;
+  }
+  const promise = (async () => {
+    try {
+      const qs = await getDocs(query(collection(db, 'user_blocks'), where('blocker_id', '==', userId)));
+      return new Set(rowsOf(qs).map((r) => String(r.blocked_id)));
+    } catch {
+      return new Set();
+    }
+  })();
+  blockedMemo = { userId, at: Date.now(), promise };
+  return promise;
+}
+
+export async function isUserBlocked(userId) {
+  if (!userId) return false;
+  return (await getBlockedUserIds()).has(String(userId));
+}
+
+export async function blockUser(userId) {
+  const me = await currentCloudUserId();
+  if (!me) throw Object.assign(new Error('unauthenticated'), { code: 'unauthenticated' });
+  if (!userId || String(userId) === me) throw new Error('bad_target');
+  await setDoc(doc(db, 'user_blocks', `${me}_${userId}`), { blocker_id: me, blocked_id: String(userId), created_at: serverTimestamp() });
+  blockedMemo = null;
+}
+
+export async function unblockUser(userId) {
+  const me = await currentCloudUserId();
+  if (!me) throw Object.assign(new Error('unauthenticated'), { code: 'unauthenticated' });
+  await deleteDoc(doc(db, 'user_blocks', `${me}_${userId}`));
+  blockedMemo = null;
+}
+
+/**
+ * Report content or a user to the moderators. Re-reporting something you already reported (still
+ * open) counts as success. Returns { reported: true, duplicate }.
+ */
+export async function reportContent(input) {
+  const row = buildReportRow(input);
+  const me = await currentCloudUserId();
+  if (!me) throw Object.assign(new Error('unauthenticated'), { code: 'unauthenticated' });
+  const reports = collection(db, 'reports');
+  const open = await getDocs(query(reports,
+    where('reporter_id', '==', me),
+    where('target_type', '==', row.target_type),
+    where('target_id', '==', row.target_id),
+    where('status', '==', 'open'))).catch(() => null);
+  if (open && !open.empty) return { reported: true, duplicate: true };
+  await setDoc(doc(reports), {
+    ...row,
+    reporter_id: me,
+    status: 'open',
+    created_at: serverTimestamp(),
+    reviewed_by: null,
+    reviewed_at: null,
+    action: null,
+  });
+  return { reported: true, duplicate: false };
+}
+
+/** Admin: reports by status (default open), newest first. */
+export async function getReports({ status = 'open', limit = 100 } = {}) {
+  if (!useCloud()) return [];
+  const base = collection(db, 'reports');
+  const qs = await getDocs(status ? query(base, where('status', '==', status)) : query(base, orderBy('created_at', 'desc'), qLimit(limit)));
+  const rows = rowsOf(qs).sort(byNewest()).slice(0, limit);
+  const profiles = await fetchProfilesById(rows.flatMap((r) => [r.reporter_id, r.target_user_id]));
+  return rows.map((r) => ({
+    ...r,
+    reporterName: liveDisplayName(profiles[r.reporter_id], ''),
+    targetUserName: r.target_user_id ? liveDisplayName(profiles[r.target_user_id], '') : '',
+  }));
+}
+
+/** Admin: close a report (status 'actioned' | 'dismissed'). */
+export async function resolveReport(reportId, status, action = '') {
+  if (!['actioned', 'dismissed'].includes(status)) throw new Error('bad_status');
+  const me = await currentCloudUserId();
+  await updateDoc(doc(db, 'reports', String(reportId)), {
+    status,
+    reviewed_by: me || null,
+    reviewed_at: serverTimestamp(),
+    action: String(action || '').slice(0, 200) || null,
+  });
+}
+
+/** Owner or admin: delete a reel comment (rules). */
+export async function deleteJumpVideoComment(commentId) {
+  const ref = doc(db, 'jump_video_comments', String(commentId));
+  const existed = (await getDoc(ref).catch(() => null))?.exists() ?? true;
+  await deleteDoc(ref);
+  return { deleted: existed };
+}
+
+/** Owner or admin: delete a community spot post (rules). */
+export async function deleteSpotPost(postId) {
+  const ref = doc(db, 'spot_posts', String(postId));
+  const existed = (await getDoc(ref).catch(() => null))?.exists() ?? true;
+  await deleteDoc(ref);
+  return { deleted: existed };
+}
+
+/** Current Firebase ID token, or '' (for the Worker's authenticated /api/* endpoints). */
+export async function getAccessToken() {
+  if (!auth) return '';
+  try {
+    const user = await waitForAuthReady();
+    return user ? await user.getIdToken() : '';
+  } catch {
+    return '';
+  }
+}
+
+/** POST to an authenticated Worker endpoint; throws Error with .code from the JSON answer. */
+export async function callWorkerApi(path, body = {}) {
+  const token = await getAccessToken();
+  if (!token) throw Object.assign(new Error('unauthenticated'), { code: 'unauthenticated' });
+  let res;
+  try {
+    res = await fetch(apiUrl(path), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    throw Object.assign(new Error('network'), { code: 'network', cause: err });
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const code = data?.error || `http_${res.status}`;
+    throw Object.assign(new Error(code), { code, status: res.status });
+  }
+  return data;
+}
+
+/** Local keys that belong to the signed-in person (cleared after account deletion). */
+const PERSONAL_LOCAL_KEYS = [LS_SESSION, LS_FAVORITES, LS_AVATARS, LS_BIOS, 'senders_auth_redirect'];
+
+/**
+ * Permanently delete the signed-in account (docs/native-apps.md "Account deletion"). Like Freestyle:
+ * Apple accounts sign in with Apple once more and the fresh authorization code revokes the Apple
+ * token (App Store 5.1.1(v)); then the Worker deletes the R2 files, every Firestore document and the
+ * Auth user; then the local session is dropped.
+ */
+export async function deleteMyAccount() {
+  if (!hasCloud) throw Object.assign(new Error('no_cloud'), { code: 'no_cloud' });
+  const current = await waitForAuthReady();
+  if (!current) throw Object.assign(new Error('unauthenticated'), { code: 'unauthenticated' });
+  const apple = current.providerData.some((p) => p.providerId === 'apple.com');
+  if (apple) {
+    try {
+      let appleToken = null;
+      if (isNative()) {
+        const { appleCredential } = await loadNativeAuth();
+        const signIn = await appleCredential();
+        await reauthenticateWithCredential(current, signIn.credential);
+        appleToken = signIn.authorizationCode;
+      } else {
+        const result = await reauthenticateWithPopup(current, new OAuthProvider('apple.com'));
+        appleToken = OAuthProvider.credentialFromResult(result)?.accessToken || null;
+      }
+      if (appleToken) await revokeAccessToken(auth, appleToken);
+    } catch (err) {
+      if (String(err?.code || '') === 'native_cancelled' || /cancel|closed/i.test(String(err?.code || err?.message || ''))) {
+        throw Object.assign(new Error('cancelled'), { code: 'cancelled', cause: err });
+      }
+      console.warn('[account-delete] Apple token revocation failed', err?.code || err?.message);
+    }
+  }
+  const result = await callWorkerApi('/api/account/delete', { confirm: 'DELETE' });
+  if (isNative()) {
+    try {
+      const { nativeSignOut } = await loadNativeAuth();
+      await nativeSignOut();
+    } catch {
+      /* best effort */
+    }
+  }
+  try {
+    await firebaseSignOut(auth);
+  } catch {
+    /* the user is gone server-side; local cleanup below */
+  }
+  for (const key of PERSONAL_LOCAL_KEYS) {
+    try {
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+  }
+  invalidateSessionCache();
+  return result;
+}
+
 export async function requestPasswordReset(email) {
   const normalizedEmail = (email || '').toLowerCase().trim();
-  if (!normalizedEmail) throw new Error('נא להזין אימייל');
+  if (!normalizedEmail) throw new Error(t('err.enterEmail'));
 
   if (useCloud()) {
-    const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
-      redirectTo: `${window.location.origin}/login.html`,
-    });
-    if (error) throw error;
+    try {
+      await sendPasswordResetEmail(auth, normalizedEmail, { url: publicUrl('/login.html') });
+    } catch (err) {
+      const code = String(err?.code || '');
+      // Never reveal whether an account exists.
+      if (code === 'auth/user-not-found') return { sent: true };
+      // The continue URL's domain is not authorized in Firebase Auth yet: send without it.
+      if (code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri') {
+        await sendPasswordResetEmail(auth, normalizedEmail);
+        return { sent: true };
+      }
+      throw err;
+    }
     return { sent: true };
   }
 
   return { local: true };
 }
 
-export async function updatePassword(password) {
+/**
+ * Set a new password: from a reset link (login.html?mode=resetPassword&oobCode=..., when the Firebase
+ * email action URL points at login.html) or for the signed-in user.
+ */
+export async function updatePassword(password, oobCode = '') {
   if (!password || String(password).length < 6) {
-    throw new Error('הסיסמה חייבת להכיל לפחות 6 תווים');
+    throw new Error(t('err.passwordShort'));
   }
 
   if (useCloud()) {
-    const { data, error } = await supabase.auth.updateUser({ password });
-    if (error) throw error;
-    return data;
+    if (oobCode) {
+      await confirmPasswordReset(auth, oobCode, password);
+      return { reset: true };
+    }
+    const user = await waitForAuthReady();
+    if (!user) throw Object.assign(new Error('auth session missing'), { code: 'auth/no-session' });
+    await firebaseUpdatePassword(user, password);
+    return { updated: true };
   }
 
-  throw new Error('עדכון סיסמה דרך קישור זמין רק במצב Supabase');
+  throw new Error(t('err.resetNeedsServer'));
 }
 
 export async function resetLocalPassword(email, newPassword) {
   if (useCloud()) {
-    throw new Error('במצב Supabase יש לאפס סיסמה דרך האימייל');
+    throw new Error(t('err.resetViaEmail'));
   }
 
   const normalizedEmail = (email || '').toLowerCase().trim();
-  if (!normalizedEmail) throw new Error('נא להזין אימייל');
+  if (!normalizedEmail) throw new Error(t('err.enterEmail'));
   if (!newPassword || String(newPassword).length < 6) {
-    throw new Error('הסיסמה חייבת להכיל לפחות 6 תווים');
+    throw new Error(t('err.passwordShort'));
   }
 
   const users = read(LS_USERS);
@@ -859,30 +1281,74 @@ function withCachedAvatar(profile) {
 }
 
 export async function getProfile(userId) {
+  if (!userId) return null;
   if (useCloud()) {
-    const { data } = await supabase.from('profiles').select('*').eq('id', userId).single();
-    return withCachedAvatar(data);
+    const snap = await getDoc(doc(db, 'profiles', String(userId)));
+    return withCachedAvatar(fromDoc(snap));
   }
   const users = read(LS_USERS);
   return withCachedAvatar(users.find((u) => u.id === userId) || null);
 }
 
+/** data: URL -> Blob (the avatar cropper hands over a data URL). */
+function dataUrlToBlob(dataUrl) {
+  const [head, body] = String(dataUrl).split(',');
+  const type = /data:([^;]+)/.exec(head)?.[1] || 'image/jpeg';
+  const bin = atob(body || '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
+/** PUT a file to the Worker's R2 upload endpoint; resolves to { key, url }. */
+async function uploadMedia(kind, blob, { onProgress, signal } = {}) {
+  const token = await getAccessToken();
+  if (!token) throw Object.assign(new Error('unauthenticated'), { code: 'unauthenticated' });
+  const contentType = kind === 'video' ? (videoContentType(blob) || 'video/mp4') : (blob.type || 'image/jpeg');
+  const text = await xhrPutFile(apiUrl(`/api/media/upload?kind=${kind}`), blob, {
+    contentType,
+    headers: { Authorization: `Bearer ${token}` },
+    onProgress,
+    signal,
+  });
+  const data = JSON.parse(text || '{}');
+  if (!data?.key || !data?.url) throw new Error('upload_failed');
+  return data;
+}
+
 export async function updateProfileAvatar(dataUrl) {
   const session = await getSession();
   const userId = session?.user?.id || session?.profile?.id;
-  if (!userId) throw new Error('צריך להתחבר כדי לעדכן תמונת פרופיל');
-  const avatarUrl = String(dataUrl || '').trim();
-  const clearing = !avatarUrl;
-  if (!clearing && !avatarUrl.startsWith('data:image/')) {
-    throw new Error('נא לבחור קובץ תמונה');
+  if (!userId) throw new Error(t('err.signInForPhoto'));
+  const input = String(dataUrl || '').trim();
+  const clearing = !input;
+  if (!clearing && !input.startsWith('data:image/')) {
+    throw new Error(t('image.err.choose'));
   }
 
-  writeAvatarCache(userId, clearing ? '' : avatarUrl);
+  let avatarUrl = clearing ? '' : input;
+  if (useCloud()) {
+    // Cloud: the picture goes to R2 (avatars/<uid>/...), the profile keeps only its URL.
+    if (!clearing) {
+      try {
+        avatarUrl = (await uploadMedia('avatar', dataUrlToBlob(input))).url;
+      } catch (err) {
+        throw new Error(err?.code === 'unauthenticated' ? t('err.signIn') : t('err.photoSave'));
+      }
+    }
+    try {
+      await updateDoc(doc(db, 'profiles', userId), { avatar_url: avatarUrl });
+    } catch (err) {
+      throw new Error(clearing ? t('err.photoRemove') : t('err.photoSave'), { cause: err });
+    }
+    if (auth?.currentUser) firebaseUpdateProfile(auth.currentUser, { photoURL: avatarUrl || null }).catch(() => {});
+  }
 
+  writeAvatarCache(userId, avatarUrl);
   const users = read(LS_USERS);
   const local = users.find((u) => u.id === userId);
   if (local) {
-    local.avatar_url = clearing ? '' : avatarUrl;
+    local.avatar_url = avatarUrl;
     if (clearing) {
       delete local.avatar;
       delete local.photo;
@@ -891,21 +1357,8 @@ export async function updateProfileAvatar(dataUrl) {
     write(LS_USERS, users);
   }
 
-  if (useCloud() && supabase) {
-    const payload = { avatar_url: clearing ? null : avatarUrl };
-    const { error } = await supabase.from('profiles').update(payload).eq('id', userId);
-    if (error && !isMissingTableError(error)) {
-      throw new Error(error.message || (clearing ? 'לא הצלחנו להסיר את התמונה' : 'לא הצלחנו לשמור את התמונה'));
-    }
-    try {
-      await supabase.auth.updateUser({ data: { avatar_url: clearing ? '' : avatarUrl } });
-    } catch {
-      /* metadata is a fallback; local + profiles row are enough */
-    }
-  }
-
   invalidateSessionCache();
-  return { avatar_url: clearing ? '' : avatarUrl };
+  return { avatar_url: avatarUrl };
 }
 
 export async function clearProfileAvatar() {
@@ -915,11 +1368,11 @@ export async function clearProfileAvatar() {
 export async function updateProfile({ displayName, bio } = {}) {
   const session = await getSession();
   const userId = session?.user?.id || session?.profile?.id;
-  if (!userId) throw new Error('צריך להתחבר כדי לערוך פרופיל');
+  if (!userId) throw new Error(t('err.signInForProfile'));
 
   const name = String(displayName || '').trim();
-  if (!name) throw new Error('נא למלא שם תצוגה');
-  if (name.length > PROFILE_NAME_MAX) throw new Error('שם התצוגה ארוך מדי');
+  if (!name) throw new Error(t('err.nameRequired'));
+  if (name.length > PROFILE_NAME_MAX) throw new Error(t('err.nameTooLong'));
 
   const bioText = String(bio || '').trim().slice(0, PROFILE_BIO_MAX);
   writeBioCache(userId, bioText);
@@ -932,20 +1385,13 @@ export async function updateProfile({ displayName, bio } = {}) {
     write(LS_USERS, users);
   }
 
-  if (useCloud() && supabase) {
-    const fullPatch = { display_name: name, bio: bioText };
-    let { error } = await supabase.from('profiles').update(fullPatch).eq('id', userId);
-    if (error && isMissingTableError(error)) {
-      ({ error } = await supabase.from('profiles').update({ display_name: name }).eq('id', userId));
-    }
-    if (error && !isMissingTableError(error)) {
-      throw new Error(error.message || 'לא הצלחנו לשמור את הפרופיל');
-    }
+  if (useCloud()) {
     try {
-      await supabase.auth.updateUser({ data: { display_name: name } });
-    } catch {
-      /* metadata is a fallback; local + profiles row are enough */
+      await updateDoc(doc(db, 'profiles', userId), { display_name: name, bio: bioText });
+    } catch (err) {
+      throw new Error(err?.message || t('err.profileSave'));
     }
+    if (auth?.currentUser) firebaseUpdateProfile(auth.currentUser, { displayName: name }).catch(() => {});
   }
 
   invalidateSessionCache();
@@ -972,17 +1418,8 @@ function notifyAdmin({ type, title, body, spotId, userId }) {
 export async function getAdminNotifications() {
   if (useCloud()) {
     try {
-      const { data, error } = await supabase
-        .from('admin_notifications')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(50);
-      if (error) {
-        if (isNetworkFetchError(error)) markCloudUnreachable();
-        else throw error;
-      } else {
-        return data || [];
-      }
+      const qs = await getDocs(query(collection(db, 'admin_notifications'), orderBy('created_at', 'desc'), qLimit(50)));
+      return rowsOf(qs);
     } catch (err) {
       if (!isNetworkFetchError(err)) throw err;
       markCloudUnreachable();
@@ -998,7 +1435,12 @@ export async function getUnreadNotificationCount() {
 
 export async function markNotificationsRead() {
   if (useCloud()) {
-    await supabase.from('admin_notifications').update({ read: true }).eq('read', false);
+    const qs = await getDocs(query(collection(db, 'admin_notifications'), where('read', '==', false)));
+    for (let i = 0; i < qs.docs.length; i += 400) {
+      const batch = writeBatch(db);
+      qs.docs.slice(i, i + 400).forEach((d) => batch.update(d.ref, { read: true }));
+      await batch.commit();
+    }
     return;
   }
   const all = read(LS_NOTIFICATIONS).map((n) => ({ ...n, read: true }));
@@ -1010,16 +1452,17 @@ export async function submitSpotReport({ spotId, spotName, userId, reason, detai
   const title = `דיווח על ספוט: ${spotName}`;
 
   if (useCloud()) {
-    const { error } = await supabase.from('admin_notifications').insert({
-      id: uid(),
+    const id = uid();
+    await setDoc(doc(db, 'admin_notifications', id), {
+      id,
       type: 'report',
-      title,
-      body,
-      spot_id: spotId,
-      user_id: userId,
+      title: title.slice(0, 300),
+      body: String(body || '').slice(0, 2000),
+      spot_id: spotId || null,
+      user_id: userId || null,
       read: false,
+      created_at: serverTimestamp(),
     });
-    if (error) throw error;
     return;
   }
 
@@ -1232,34 +1675,20 @@ async function loadApprovedSpots() {
   if (!(await canUseSite())) return [];
   if (useCloud()) {
     try {
-      const { data, error } = await supabase
-        .from('spots')
-        .select('*')
-        .eq('status', 'approved')
-        .order('created_at', { ascending: false });
-      if (error) {
-        if (isNetworkFetchError(error)) markCloudUnreachable();
-        else throw error;
-      } else {
-        let cloudDeletedIds = [];
-        const deletedRes = await supabase.from('spots').select('id').eq('status', 'deleted');
-        if (!deletedRes.error) {
-          cloudDeletedIds = (deletedRes.data || []).map((s) => s.id);
-        }
-        const dbIds = new Set([
-          ...(data || []).map((s) => s.id),
-          ...cloudDeletedIds,
-        ]);
-        for (const row of data || []) {
-          const seed = seedRecordForSpot(row);
-          if (seed) dbIds.add(seed.id);
-        }
-        const extras = seedSpots.filter((s) => !dbIds.has(s.id));
-        return withoutRetiredSpots(
-          [...(data || []).map(overlaySeedFields), ...extras],
-          cloudDeletedIds
-        );
+      const spots = collection(db, 'spots');
+      const [approvedQs, deletedQs] = await Promise.all([
+        getDocs(query(spots, where('status', '==', 'approved'))),
+        getDocs(query(spots, where('status', '==', 'deleted'))).catch(() => null),
+      ]);
+      const data = rowsOf(approvedQs).sort(byNewest());
+      const cloudDeletedIds = deletedQs ? rowsOf(deletedQs).map((s) => s.id) : [];
+      const dbIds = new Set([...data.map((s) => s.id), ...cloudDeletedIds]);
+      for (const row of data) {
+        const seed = seedRecordForSpot(row);
+        if (seed) dbIds.add(seed.id);
       }
+      const extras = seedSpots.filter((s) => !dbIds.has(s.id));
+      return withoutRetiredSpots([...data.map(overlaySeedFields), ...extras], cloudDeletedIds);
     } catch (err) {
       if (!isNetworkFetchError(err)) throw err;
       markCloudUnreachable();
@@ -1291,8 +1720,9 @@ async function fetchProfilesById(userIds) {
   if (!ids.length) return byId;
   if (useCloud()) {
     try {
-      const { data, error } = await supabase.from('profiles').select('*').in('id', ids);
-      if (!error) (data || []).forEach((p) => { byId[p.id] = p; });
+      const rows = await inChunks(ids, async (chunk) =>
+        rowsOf(await getDocs(query(collection(db, 'profiles'), where(documentId(), 'in', chunk)))));
+      rows.forEach((p) => { byId[p.id] = p; });
     } catch {
       /* stored copies stay as fallback */
     }
@@ -1301,6 +1731,20 @@ async function fetchProfilesById(userIds) {
   (Array.isArray(locals) ? locals : []).forEach((u) => {
     if (u?.id && ids.includes(String(u.id)) && !byId[u.id]) byId[u.id] = u;
   });
+  return byId;
+}
+
+/** Admin: userId -> sign-in email (accounts/{uid}, admin-readable only). */
+async function fetchEmailsById(userIds) {
+  const byId = {};
+  if (!useCloud()) return byId;
+  try {
+    const rows = await inChunks(userIds, async (chunk) =>
+      rowsOf(await getDocs(query(collection(db, 'accounts'), where(documentId(), 'in', chunk)))));
+    rows.forEach((a) => { byId[a.id] = a.email || ''; });
+  } catch {
+    /* not an admin / offline */
+  }
   return byId;
 }
 
@@ -1321,19 +1765,22 @@ export async function getSpot(id) {
 
 export async function getPendingSpots() {
   if (useCloud()) {
-    const { data, error } = await supabase
-      .from('spots')
-      .select('*, profiles(display_name, email)')
-      .eq('status', 'pending')
-      .order('created_at', { ascending: false });
-    if (error) {
-      if (isNetworkFetchError(error)) {
+    try {
+      const qs = await getDocs(query(collection(db, 'spots'), where('status', '==', 'pending')));
+      const rows = rowsOf(qs).sort(byNewest());
+      const ids = rows.map((r) => r.created_by);
+      const [profiles, emails] = await Promise.all([fetchProfilesById(ids), fetchEmailsById(ids)]);
+      return rows.map((r) => ({
+        ...r,
+        profiles: r.created_by ? { display_name: profiles[r.created_by]?.display_name || '', email: emails[r.created_by] || '' } : null,
+      }));
+    } catch (err) {
+      if (isNetworkFetchError(err)) {
         markCloudUnreachable();
         return read(LS_PENDING);
       }
-      throw error;
+      throw err;
     }
-    return data || [];
   }
   return read(LS_PENDING);
 }
@@ -1362,28 +1809,10 @@ export function normalizeInstagramUrl(value) {
   }
 }
 
-function isMissingSpotColumnError(err) {
-  const code = String(err?.code || '');
-  const msg = String(err?.message || err?.details || err?.hint || '').toLowerCase();
-  return (
-    code === '42703' ||
-    code === 'PGRST204' ||
-    (msg.includes('instagram_url') &&
-      (msg.includes('column') || msg.includes('schema cache') || msg.includes('does not exist'))) ||
-    (msg.includes('could not find the') && msg.includes('column'))
-  );
-}
 
 async function insertSpotRow(newSpot) {
-  const { data, error } = await supabase.from('spots').insert(newSpot).select().single();
-  if (!error) return data;
-  if (isMissingSpotColumnError(error)) {
-    const { instagram_url, rocks, ...rest } = newSpot;
-    const retry = await supabase.from('spots').insert(rest).select().single();
-    if (retry.error) throw retry.error;
-    return { ...retry.data, ...(instagram_url ? { instagram_url } : {}), ...(rocks ? { rocks } : {}) };
-  }
-  throw error;
+  await setDoc(doc(db, 'spots', newSpot.id), { ...newSpot, created_at: serverTimestamp() });
+  return newSpot;
 }
 
 function buildSpotRecord(spot, userId, profile) {
@@ -1459,15 +1888,17 @@ export async function addSpot(spot, userId, profile) {
 
   if (useCloud()) {
     const data = await insertSpotRow(newSpot);
-    await supabase.from('admin_notifications').insert({
-      id: uid(),
+    const id = uid();
+    await setDoc(doc(db, 'admin_notifications', id), {
+      id,
       type: 'new_spot',
       title: 'ספוט חדש ממתין לאישור',
-      body: spot.name,
+      body: String(spot.name || '').slice(0, 2000),
       spot_id: newSpot.id,
       user_id: userId,
       read: false,
-    });
+      created_at: serverTimestamp(),
+    }).catch(() => {});
     return { spot: data, pending: true };
   }
 
@@ -1475,7 +1906,7 @@ export async function addSpot(spot, userId, profile) {
   pending.push(newSpot);
   write(LS_PENDING, pending);
 
-  const submitter = (await getProfile(userId))?.display_name || 'משתמש';
+  const submitter = (await getProfile(userId))?.display_name || t('common.user');
   notifyAdmin({
     type: 'new_spot',
     title: 'ספוט חדש ממתין לאישור',
@@ -1490,22 +1921,16 @@ export async function addSpot(spot, userId, profile) {
 export async function approveSpot(spotId) {
   await requireAdminSession();
   const id = String(spotId || '').trim();
-  if (!id) throw new Error('ספוט לא נמצא');
+  if (!id) throw new Error(t('err.spotNotFound'));
 
   if (useCloud()) {
-    const { data, error } = await supabase
-      .from('spots')
-      .update({ status: 'approved' })
-      .eq('id', id)
-      .select()
-      .single();
-    if (error) throw error;
-    return data;
+    // Through the Worker: it also notifies the creator (push) and writes the audit log.
+    return callWorkerApi('/api/admin/spots/moderate', { spot_id: id, action: 'approve' });
   }
 
   const pending = read(LS_PENDING);
   const idx = pending.findIndex((s) => String(s.id) === id);
-  if (idx === -1) throw new Error('הספוט לא נמצא');
+  if (idx === -1) throw new Error(t('err.spotNotFound'));
 
   const [spot] = pending.splice(idx, 1);
   spot.status = 'approved';
@@ -1520,11 +1945,11 @@ export async function approveSpot(spotId) {
 export async function rejectSpot(spotId) {
   await requireAdminSession();
   const id = String(spotId || '').trim();
-  if (!id) throw new Error('ספוט לא נמצא');
+  if (!id) throw new Error(t('err.spotNotFound'));
 
   if (useCloud()) {
-    const { error } = await supabase.from('spots').delete().eq('id', id);
-    if (error) throw error;
+    // status 'rejected' (kept for the record) + push to the creator, through the Worker.
+    await callWorkerApi('/api/admin/spots/moderate', { spot_id: id, action: 'reject' });
     return;
   }
 
@@ -1535,21 +1960,21 @@ export async function rejectSpot(spotId) {
 export async function deleteSpot(spotId) {
   await requireAdminSession();
   const id = String(spotId || '').trim();
-  if (!id) throw new Error('ספוט לא נמצא');
+  if (!id) throw new Error(t('err.spotNotFound'));
 
   persistIdList(LS_DELETED_SPOTS, id);
   write(LS_SPOTS, read(LS_SPOTS).filter((s) => String(s.id) !== id));
   write(LS_PENDING, read(LS_PENDING).filter((s) => String(s.id) !== id));
 
   if (useCloud()) {
-    const { data: updated, error: updateErr } = await supabase
-      .from('spots')
-      .update({ status: 'deleted' })
-      .eq('id', id)
-      .select('id');
-    if (updateErr || !updated?.length) {
+    const ref = doc(db, 'spots', id);
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, { status: 'deleted' });
+    } else {
+      // Seed spots have no document: a 'deleted' tombstone hides them for everyone.
       const seed = seedSpots.find((s) => s.id === id);
-      const tombstone = {
+      await setDoc(ref, {
         id,
         name: seed?.name || id,
         region: seed?.region || 'north',
@@ -1558,12 +1983,8 @@ export async function deleteSpot(spotId) {
         height_min: Number(seed?.height_min) || 0,
         height_max: Number(seed?.height_max) || 0,
         status: 'deleted',
-        created_at: new Date().toISOString(),
-      };
-      const { error: insertErr } = await supabase.from('spots').insert(tombstone);
-      if (insertErr) {
-        await supabase.from('spots').delete().eq('id', id);
-      }
+        created_at: serverTimestamp(),
+      });
     }
   }
 
@@ -1572,12 +1993,14 @@ export async function deleteSpot(spotId) {
 
 export async function getRecentUserSpots(limit = 10) {
   if (useCloud()) {
-    const { data } = await supabase
-      .from('spots')
-      .select('*, profiles(display_name)')
-      .order('created_at', { ascending: false })
-      .limit(limit);
-    return data || [];
+    try {
+      const qs = await getDocs(query(collection(db, 'spots'), orderBy('created_at', 'desc'), qLimit(limit)));
+      const rows = rowsOf(qs);
+      const profiles = await fetchProfilesById(rows.map((r) => r.created_by));
+      return rows.map((r) => ({ ...r, profiles: r.created_by ? { display_name: profiles[r.created_by]?.display_name || '' } : null }));
+    } catch {
+      return [];
+    }
   }
 
   const all = [
@@ -1591,13 +2014,10 @@ export async function getRecentUserSpots(limit = 10) {
 
 export async function getExperiences(spotId) {
   if (useCloud()) {
-    const { data, error } = await supabase
-      .from('experiences')
-      .select('*, profiles(display_name)')
-      .eq('spot_id', spotId)
-      .order('created_at', { ascending: false });
-    if (error) throw error;
-    return data || [];
+    const qs = await getDocs(query(collection(db, 'experiences'), where('spot_id', '==', String(spotId))));
+    const rows = rowsOf(qs).sort(byNewest());
+    const profiles = await fetchProfilesById(rows.map((r) => r.user_id));
+    return rows.map((r) => ({ ...r, profiles: { display_name: profiles[r.user_id]?.display_name || t('common.user') } }));
   }
 
   const all = read(LS_EXPERIENCES);
@@ -1606,7 +2026,7 @@ export async function getExperiences(spotId) {
     .filter((e) => e.spot_id === spotId)
     .map((e) => ({
       ...e,
-      profiles: users.find((u) => u.id === e.user_id) || { display_name: 'משתמש' },
+      profiles: users.find((u) => u.id === e.user_id) || { display_name: t('common.user') },
     }))
     .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 }
@@ -1623,9 +2043,8 @@ export async function addExperience({ spotId, userId, text, rating, photos = [] 
   };
 
   if (useCloud()) {
-    const { data, error } = await supabase.from('experiences').insert(exp).select().single();
-    if (error) throw error;
-    return data;
+    await setDoc(doc(db, 'experiences', exp.id), { ...exp, created_at: serverTimestamp() });
+    return exp;
   }
 
   const all = read(LS_EXPERIENCES);
@@ -1638,13 +2057,10 @@ export async function addExperience({ spotId, userId, text, rating, photos = [] 
 
 export async function getJumps(userId) {
   if (useCloud()) {
-    const { data, error } = await supabase
-      .from('jumps')
-      .select('*, spots(name)')
-      .eq('user_id', userId)
-      .order('jumped_at', { ascending: false });
-    if (error) throw error;
-    return data || [];
+    const qs = await getDocs(query(collection(db, 'jumps'), where('user_id', '==', String(userId))));
+    const rows = rowsOf(qs).sort(byNewest('jumped_at'));
+    const spots = rows.length ? await getAllSpots() : [];
+    return rows.map((j) => ({ ...j, spots: { name: spots.find((s) => s.id === j.spot_id)?.name || t('common.spot') } }));
   }
 
   const all = read(LS_JUMPS);
@@ -1653,7 +2069,7 @@ export async function getJumps(userId) {
     .filter((j) => j.user_id === userId)
     .map((j) => ({
       ...j,
-      spots: spots.find((s) => s.id === j.spot_id) || { name: 'ספוט' },
+      spots: spots.find((s) => s.id === j.spot_id) || { name: t('common.spot') },
     }))
     .sort((a, b) => new Date(b.jumped_at) - new Date(a.jumped_at));
 }
@@ -1669,9 +2085,8 @@ export async function addJump({ spotId, userId, height, notes = '' }) {
   };
 
   if (useCloud()) {
-    const { data, error } = await supabase.from('jumps').insert(jump).select().single();
-    if (error) throw error;
-    return data;
+    await setDoc(doc(db, 'jumps', jump.id), { ...jump, height: Number(height) || 0, jumped_at: serverTimestamp() });
+    return jump;
   }
 
   const all = read(LS_JUMPS);
@@ -1700,72 +2115,63 @@ export async function getUserVisits(userId) {
 async function requireUserSession() {
   const session = await getSession();
   if (!session?.user) {
-    throw new Error('צריך להתחבר כדי לבצע פעולה זו');
+    throw new Error(t('auth.required'));
   }
   if (!hasApprovedAccess(session.profile, session.user)) {
-    throw new Error('ממתין לאישור כניסה לאתר');
+    throw new Error(t('wait.title'));
   }
   return session;
 }
 
 export function isCloudSignedIn(session) {
   if (!session?.user?.id) return false;
-  if (!hasSupabase) return true;
+  if (!hasCloud) return true;
   const user = session.user;
   const authed = user.aud === 'authenticated' || user.role === 'authenticated';
   return authed && Boolean(session.accessToken);
 }
 
 async function requireCloudUserSession() {
-  if (hasSupabase) {
+  if (hasCloud) {
     if (!useCloud()) {
-      throw new Error('אין חיבור לשרת. בדקו אינטרנט ונסו שוב');
+      throw new Error(t('err.noServer'));
     }
     const session = await getSession();
     if (!isCloudSignedIn(session)) {
-      throw new Error('צריך להתחבר');
+      throw new Error(t('err.signIn'));
     }
     return session;
   }
   return requireUserSession();
 }
 
+/** Firestore has no missing tables; a missing composite index is the closest thing (failed-precondition). */
 function isMissingRelationError(err) {
-  const code = String(err?.code || '');
-  const msg = String(err?.message || err?.details || err?.hint || '').toLowerCase();
-  const missing = (
-    code === '42P01' ||
-    code === 'PGRST205' ||
-    msg.includes('could not find the table') ||
-    (msg.includes('schema cache') && msg.includes('table'))
-  );
-  if (missing) reportMissingSchema(err, 'table');
+  const missing = String(err?.code || '') === 'failed-precondition' && /index/i.test(String(err?.message || ''));
+  if (missing) reportMissingSchema(err, 'index');
   return missing;
 }
 
 function isMissingTableError(err) {
-  const code = String(err?.code || '');
-  const msg = String(err?.message || err?.details || err?.hint || '').toLowerCase();
-  if (isMissingRelationError(err)) return true;
-  const missing =
-    code === 'PGRST204' ||
-    code === 'PGRST202' ||
-    code === '42883' ||
-    msg.includes('does not exist') ||
-    msg.includes('schema cache');
-  if (missing) reportMissingSchema(err, code === 'PGRST202' || code === '42883' ? 'function' : 'schema object');
-  return missing;
+  return isMissingRelationError(err);
 }
 
 function isPermissionWriteError(err) {
   const code = String(err?.code || '');
-  const msg = String(err?.message || err?.details || '');
+  const msg = String(err?.message || '');
   return (
-    code === '42501' ||
-    /row-level security/i.test(msg) ||
-    /permission denied/i.test(msg) ||
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    code === 'forbidden' ||
+    code === 'not_approved' ||
+    /permission/i.test(msg) ||
     /not authenticated/i.test(msg)
   );
+}
+
+/** A message this app produced (any language), not a raw Firebase / network error. */
+function isAppMessage(msg) {
+  return Boolean(msg) && Object.values(STRINGS[readLang()] || {}).includes(msg);
 }
 
 function socialWriteError(err, fallback) {
@@ -1773,34 +2179,24 @@ function socialWriteError(err, fallback) {
   const msg = String(err?.message || '');
   if (isMissingRelationError(err)) return fallback;
   if (isPermissionWriteError(err)) {
-    // RLS also refuses accounts that are still waiting for approval.
-    return /not authenticated|jwt/i.test(msg) ? 'צריך להתחבר' : VIDEO_ERR.forbidden.replace('להעלות', 'לבצע את הפעולה');
+    // Rules / the Worker also refuse accounts that are still waiting for approval.
+    return code === 'unauthenticated' ? t('err.signIn') : t('err.forbiddenAction');
   }
-  if (code === '23503') {
-    return 'החשבון לא מוכן עדיין. התחברו מחדש ונסו שוב';
-  }
-  return msg || fallback;
+  if (isNetworkFetchError(err)) return VIDEO_ERR.network;
+  // Our own (translated) messages pass through; raw SDK errors get the fallback.
+  return /[\u0590-\u05FF]/.test(msg) || isAppMessage(msg) ? msg : fallback;
 }
 
 function jumpVideoInsertError(err, fallback) {
   const code = String(err?.code || '');
-  const msg = String(err?.message || '');
-  if (isMissingRelationError(err) || isMissingTableError(err)) {
+  if (code === 'not_configured' || code === 'project_not_configured' || code === 'project_mismatch' || code === 'media_not_configured') {
     return VIDEO_ERR.server;
   }
-  if (isPermissionWriteError(err)) {
-    return VIDEO_ERR.forbidden;
-  }
-  if (code === '23503' || /profile missing/i.test(msg)) {
-    return 'החשבון לא מוכן עדיין. התחברו מחדש ונסו שוב.';
-  }
-  if (code === '23502') {
-    return 'חסר שדה חובה לשמירת הסרטון (ספוט או כתובת הסרטון).';
-  }
-  if (code === '23505') {
-    return 'הסרטון כבר נשמר. רעננו את הפיד.';
-  }
-  return msg || fallback;
+  if (isPermissionWriteError(err)) return VIDEO_ERR.forbidden;
+  if (code === 'upload_missing') return t('err.uploadIncomplete');
+  if (code === 'spot_required') return t('err.tagSpot');
+  if (isNetworkFetchError(err)) return VIDEO_ERR.network;
+  return fallback;
 }
 
 function logJumpPublish(step, extra = {}) {
@@ -1829,7 +2225,7 @@ function sessionDisplayName(session) {
   return (
     session?.profile?.display_name ||
     authDisplayName(session?.user) ||
-    'משתמש'
+    t('common.user')
   );
 }
 
@@ -1839,7 +2235,7 @@ function normalizeSpotPost(row) {
     id: row.id,
     spotId: row.spotId || row.spot_id,
     userId: row.userId || row.user_id,
-    displayName: row.displayName || row.display_name || row.profiles?.display_name || 'משתמש',
+    displayName: row.displayName || row.display_name || row.profiles?.display_name || t('common.user'),
     text: row.text || '',
     photo: row.photo || '',
     createdAt: row.createdAt || row.created_at,
@@ -1851,9 +2247,9 @@ function normalizeMeetup(row) {
   return {
     id: row.id,
     spotId: row.spotId || row.spot_id,
-    spotName: row.spotName || row.spot_name || 'ספוט',
+    spotName: row.spotName || row.spot_name || t('common.spot'),
     userId: row.userId || row.user_id,
-    displayName: row.displayName || row.display_name || row.profiles?.display_name || 'משתמש',
+    displayName: row.displayName || row.display_name || row.profiles?.display_name || t('common.user'),
     when: row.when || row.meetup_at,
     note: row.note || '',
     createdAt: row.createdAt || row.created_at,
@@ -1875,20 +2271,19 @@ export async function getSpotPosts(spotId = null) {
   if (!(await canUseSite())) return [];
   let cloudRows = [];
   const cloud = await tryCloudTable(async () => {
-    let query = supabase.from('spot_posts').select('*').order('created_at', { ascending: false });
-    if (spotId) query = query.eq('spot_id', spotId);
-    const { data, error } = await query;
-    if (error) throw error;
-    return data || [];
+    const base = collection(db, 'spot_posts');
+    const qs = await getDocs(spotId ? query(base, where('spot_id', '==', String(spotId))) : query(base, orderBy('created_at', 'desc'), qLimit(300)));
+    return rowsOf(qs);
   });
   if (cloud) cloudRows = cloud;
 
   const local = read(LS_SPOT_POSTS, [])
     .filter((p) => (spotId ? String(p.spotId || p.spot_id) === String(spotId) : true));
 
-  const posts = mergeById(cloudRows.map(normalizeSpotPost), local.map(normalizeSpotPost))
-    .filter(Boolean)
-    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  const posts = withoutBlockedUsers(
+    mergeById(cloudRows.map(normalizeSpotPost), local.map(normalizeSpotPost)).filter(Boolean),
+    await getBlockedUserIds()
+  ).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   return applyLiveNames(posts, await fetchProfilesById(posts.map((p) => p.userId)));
 }
 
@@ -1896,41 +2291,36 @@ export async function addSpotPost({ spotId, text = '', photo = '' }) {
   const session = await requireUserSession();
   const trimmed = String(text || '').trim();
   if (!trimmed && !photo) {
-    throw new Error('כתבו כמה מילים או הוסיפו תמונה');
+    throw new Error(t('err.postEmpty'));
   }
 
   const post = {
     id: uid(),
     spotId,
     userId: session.user.id,
-    displayName: sessionDisplayName(session),
+    displayName: sessionDisplayName(session).slice(0, PROFILE_NAME_MAX),
     text: trimmed,
     photo: photo || '',
     createdAt: new Date().toISOString(),
   };
 
   const cloudOk = await tryCloudTable(async () => {
-    const { data, error } = await supabase
-      .from('spot_posts')
-      .insert({
-        id: post.id,
-        spot_id: post.spotId,
-        user_id: post.userId,
-        display_name: post.displayName,
-        text: post.text,
-        photo: post.photo,
-        created_at: post.createdAt,
-      })
-      .select()
-      .single();
-    if (error) throw error;
-    return data;
+    await setDoc(doc(db, 'spot_posts', post.id), {
+      id: post.id,
+      spot_id: String(post.spotId || ''),
+      user_id: post.userId,
+      display_name: post.displayName,
+      text: post.text,
+      photo: post.photo,
+      created_at: serverTimestamp(),
+    });
+    return true;
   });
 
   const all = read(LS_SPOT_POSTS, []);
   all.unshift(post);
   write(LS_SPOT_POSTS, all.slice(0, 200));
-  return cloudOk ? normalizeSpotPost(cloudOk) : post;
+  return cloudOk ? post : post;
 }
 
 export async function getMeetups(options = {}) {
@@ -1939,14 +2329,7 @@ export async function getMeetups(options = {}) {
   else if (!(await canUseSite())) return [];
 
   let cloudRows = [];
-  const cloud = await tryCloudTable(async () => {
-    const { data, error } = await supabase
-      .from('meetups')
-      .select('*')
-      .order('meetup_at', { ascending: true });
-    if (error) throw error;
-    return data || [];
-  });
+  const cloud = await tryCloudTable(async () => rowsOf(await getDocs(query(collection(db, 'meetups'), orderBy('meetup_at', 'asc')))));
   if (cloud) cloudRows = cloud;
 
   const deletedMeetupIds = new Set(read(LS_DELETED_MEETUPS, []).map(String));
@@ -1972,7 +2355,7 @@ export async function getMeetups(options = {}) {
 export async function deleteMeetup(meetupId) {
   await requireAdminSession();
   const id = String(meetupId || '').trim();
-  if (!id) throw new Error('המפגש לא נמצא');
+  if (!id) throw new Error(t('err.meetupNotFound'));
 
   persistIdList(LS_DELETED_MEETUPS, id);
   write(
@@ -1981,8 +2364,7 @@ export async function deleteMeetup(meetupId) {
   );
 
   await tryCloudTable(async () => {
-    const { error } = await supabase.from('meetups').delete().eq('id', id);
-    if (error) throw error;
+    await deleteDoc(doc(db, 'meetups', id));
     return true;
   });
 
@@ -1998,69 +2380,59 @@ export async function getUpcomingMeetups() {
 
 export async function addMeetup({ spotId, spotName, when, note = '' }) {
   const session = await requireUserSession();
-  if (!spotId) throw new Error('בחרו ספוט');
-  if (!when) throw new Error('בחרו תאריך ושעה');
+  if (!spotId) throw new Error(t('err.chooseSpot'));
+  if (!when) throw new Error(t('err.chooseDateTime'));
 
-  const whenIso = new Date(when).toISOString();
-  if (Number.isNaN(new Date(whenIso).getTime())) {
-    throw new Error('תאריך לא תקין');
+  const whenDate = new Date(when);
+  if (Number.isNaN(whenDate.getTime())) {
+    throw new Error(t('err.badDate'));
   }
+  const whenIso = whenDate.toISOString();
 
   const meetup = {
     id: uid(),
     spotId,
-    spotName: spotName || 'ספוט',
+    spotName: spotName || t('common.spot'),
     userId: session.user.id,
-    displayName: sessionDisplayName(session),
+    displayName: sessionDisplayName(session).slice(0, PROFILE_NAME_MAX),
     when: whenIso,
     note: String(note || '').trim(),
     createdAt: new Date().toISOString(),
   };
 
-  const cloudOk = await tryCloudTable(async () => {
-    const { data, error } = await supabase
-      .from('meetups')
-      .insert({
-        id: meetup.id,
-        spot_id: meetup.spotId,
-        spot_name: meetup.spotName,
-        user_id: meetup.userId,
-        display_name: meetup.displayName,
-        meetup_at: meetup.when,
-        note: meetup.note,
-        created_at: meetup.createdAt,
-      })
-      .select()
-      .single();
-    if (error) throw error;
-    return data;
+  await tryCloudTable(async () => {
+    await setDoc(doc(db, 'meetups', meetup.id), {
+      id: meetup.id,
+      spot_id: String(meetup.spotId),
+      spot_name: meetup.spotName,
+      user_id: meetup.userId,
+      display_name: meetup.displayName,
+      meetup_at: Timestamp.fromDate(whenDate),
+      note: meetup.note.slice(0, 1000),
+      created_at: serverTimestamp(),
+    });
+    return true;
   });
 
   const all = read(LS_MEETUPS, []);
   all.unshift(meetup);
   write(LS_MEETUPS, all.slice(0, 200));
-  return cloudOk ? normalizeMeetup(cloudOk) : meetup;
+  return meetup;
 }
 
 export async function getRecentPublicJumps(limit = 20) {
   if (!(await canUseSite())) return [];
   if (useCloud()) {
-    const cloud = await tryCloudTable(async () => {
-      const { data, error } = await supabase
-        .from('jumps')
-        .select('*, spots(name)')
-        .order('jumped_at', { ascending: false })
-        .limit(limit);
-      if (error) throw error;
-      return data || [];
-    });
+    const cloud = await tryCloudTable(async () =>
+      rowsOf(await getDocs(query(collection(db, 'jumps'), orderBy('jumped_at', 'desc'), qLimit(limit)))));
     if (cloud) {
+      const spots = cloud.length ? await getAllSpots() : [];
       return cloud.map((j) => ({
         id: j.id,
         spotId: j.spot_id,
         userId: j.user_id,
-        displayName: 'משתמש',
-        spotName: j.spots?.name || 'ספוט',
+        displayName: t('common.user'),
+        spotName: spots.find((s) => s.id === j.spot_id)?.name || t('common.spot'),
         height: j.height,
         notes: j.notes || '',
         createdAt: j.jumped_at,
@@ -2075,8 +2447,8 @@ export async function getRecentPublicJumps(limit = 20) {
       id: j.id,
       spotId: j.spot_id,
       userId: j.user_id,
-      displayName: users.find((u) => u.id === j.user_id)?.display_name || 'משתמש',
-      spotName: spots.find((s) => s.id === j.spot_id)?.name || 'ספוט',
+      displayName: users.find((u) => u.id === j.user_id)?.display_name || t('common.user'),
+      spotName: spots.find((s) => s.id === j.spot_id)?.name || t('common.spot'),
       height: j.height,
       notes: j.notes || '',
       createdAt: j.jumped_at,
@@ -2135,7 +2507,8 @@ export async function getCommunityUpdates(limit = 40) {
     })),
   ];
 
-  return items
+  const blocked = await getBlockedUserIds();
+  return withoutBlockedUsers(items, blocked)
     .filter((item) => item.createdAt)
     .filter((item) => filterBySpotVisibility([item], hidden).length)
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
@@ -2169,17 +2542,15 @@ export function jumpVideoContentType(file) {
   return videoContentType(file);
 }
 
-export const JUMP_VIDEO_TOO_BIG_MSG = 'הסרטון גדול מדי — אפשר להעלות עד 40MB. קצרו את הסרטון ונסו שוב.';
-export const JUMP_VIDEO_BAD_TYPE_MSG = 'סוג הקובץ לא נתמך. אפשר להעלות MP4, MOV, WebM או 3GP.';
 
 function normalizeJumpVideo(row) {
   if (!row) return null;
   return {
     id: row.id,
     userId: row.userId || row.user_id,
-    displayName: row.displayName || row.display_name || 'משתמש',
+    displayName: row.displayName || row.display_name || t('common.user'),
     spotId: row.spotId || row.spot_id,
-    spotName: row.spotName || row.spot_name || 'ספוט',
+    spotName: row.spotName || row.spot_name || t('common.spot'),
     caption: row.caption || '',
     videoUrl: row.videoUrl || row.video_url,
     createdAt: row.createdAt || row.created_at,
@@ -2203,7 +2574,7 @@ function normalizeVideoComment(row) {
     id: row.id,
     videoId: row.videoId || row.video_id,
     userId: row.userId || row.user_id,
-    displayName: row.displayName || row.display_name || 'משתמש',
+    displayName: row.displayName || row.display_name || t('common.user'),
     text: row.text || '',
     createdAt: row.createdAt || row.created_at,
     avatarUrl: profilePhotoFromRow(row) || '',
@@ -2215,15 +2586,14 @@ async function attachCommentProfileAvatars(comments) {
   const ids = [...new Set(list.map((c) => c.userId).filter(Boolean))];
   if (!ids.length || !useCloud()) return list;
   try {
-    const { data } = await supabase.from('profiles').select('*').in('id', ids);
-    const byId = Object.fromEntries((data || []).map((p) => [p.id, p]));
+    const byId = await fetchProfilesById(ids);
     return list.map((comment) => {
       const profile = byId[comment.userId];
       const avatarUrl = profilePhotoFromRow(profile) || comment.avatarUrl || '';
       const displayName =
-        (profile?.display_name && profile.display_name !== 'משתמש'
+        (profile?.display_name && !isGenericDisplayName(profile.display_name)
           ? profile.display_name
-          : comment.displayName) || 'משתמש';
+          : comment.displayName) || t('common.user');
       return { ...comment, avatarUrl, displayName };
     });
   } catch {
@@ -2231,34 +2601,25 @@ async function attachCommentProfileAvatars(comments) {
   }
 }
 
-function storageUnavailableError(err) {
-  const msg = String(err?.message || err?.error || '').toLowerCase();
-  return (
-    isMissingTableError(err) ||
-    msg.includes('bucket') ||
-    msg.includes('not found') ||
-    msg.includes('does not exist')
-  );
-}
 
 async function fetchJumpVideoRows({ limit = 40, userId = null, ids = null } = {}) {
   if (!(await canUseSite())) return [];
   if (ids && !ids.length) return [];
   const cloud = await tryCloudTable(async () => {
-    let query = supabase
-      .from('jump_videos')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(ids?.length ? Math.max(limit, ids.length) : limit);
-    if (userId) query = query.eq('user_id', userId);
-    if (ids?.length) query = query.in('id', ids);
-    const { data, error } = await query;
-    if (error) throw error;
-    return data || [];
+    const videos = collection(db, 'jump_videos');
+    if (ids?.length) {
+      const snaps = await Promise.all(ids.map((id) => getDoc(doc(videos, String(id))).catch(() => null)));
+      return snaps.map(fromDoc).filter(Boolean).sort(byNewest());
+    }
+    const q = userId
+      ? query(videos, where('user_id', '==', String(userId)), orderBy('created_at', 'desc'), qLimit(limit))
+      : query(videos, orderBy('created_at', 'desc'), qLimit(limit));
+    return rowsOf(await getDocs(q));
   });
   const rows = (cloud || []).map(normalizeJumpVideo).filter((row) => row?.videoUrl);
   // Deny-list: only reels on admin-only spots are hidden (docs/LESSONS.md #1).
-  return filterBySpotVisibility(rows, await getHiddenSpotIds());
+  // Plus reels by users the viewer blocked (Firestore has no per-viewer filter: done here).
+  return withoutBlockedUsers(filterBySpotVisibility(rows, await getHiddenSpotIds()), await getBlockedUserIds());
 }
 
 export async function getJumpVideos(limit = 40) {
@@ -2276,27 +2637,24 @@ export async function getJumpVideoById(videoId) {
   return rows[0] || null;
 }
 
-const SAVES_UNAVAILABLE_MSG = 'שמירה עדיין לא פעילה. צריך עדכון במסד הנתונים.';
 
 export async function getMySavedJumpVideos(limit = 80) {
-  if (!useCloud()) throw new Error('צריך חיבור כדי לראות שמורים');
+  if (!useCloud()) throw new Error(t('err.offlineSaved'));
   const session = await getSession();
   if (!isCloudSignedIn(session)) {
-    throw new Error('צריך להתחבר כדי לראות שמורים');
+    throw new Error(t('err.signInSaved'));
   }
 
-  const { data, error } = await supabase
-    .from('jump_video_saves')
-    .select('video_id, created_at')
-    .eq('user_id', session.user.id)
-    .order('created_at', { ascending: false })
-    .limit(limit);
-  if (error) {
-    if (isMissingRelationError(error)) throw new Error(SAVES_UNAVAILABLE_MSG);
-    throw new Error(socialWriteError(error, 'לא הצלחנו לטעון שמורים'));
+  let rows;
+  try {
+    rows = rowsOf(await getDocs(query(collection(db, 'jump_video_saves'),
+      where('user_id', '==', session.user.id), orderBy('created_at', 'desc'), qLimit(limit))));
+  } catch (err) {
+    if (isMissingRelationError(err)) throw new Error(t('err.savesUnavailable'));
+    throw new Error(socialWriteError(err, t('err.loadSaved')));
   }
 
-  const ids = [...new Set((data || []).map((row) => row.video_id).filter(Boolean))];
+  const ids = [...new Set(rows.map((row) => row.video_id).filter(Boolean))];
   if (!ids.length) return [];
   const videos = await fetchJumpVideoRows({ ids, limit: ids.length });
   const byId = Object.fromEntries(videos.map((video) => [video.id, video]));
@@ -2305,30 +2663,7 @@ export async function getMySavedJumpVideos(limit = 80) {
 
 async function attachReelAuthorProfiles(list) {
   const userIds = [...new Set(list.map((v) => v.userId).filter(Boolean))];
-  const byId = {};
-  if (userIds.length && useCloud()) {
-    try {
-      const { data: profiles, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .in('id', userIds);
-      if (!error) {
-        (profiles || []).forEach((p) => {
-          byId[p.id] = p;
-        });
-      }
-    } catch {
-      /* names/avatars still filled from jump_videos + local cache */
-    }
-  }
-  if (userIds.length) {
-    const locals = read(LS_USERS, []);
-    (Array.isArray(locals) ? locals : []).forEach((user) => {
-      if (user?.id && userIds.includes(user.id) && !byId[user.id]) {
-        byId[user.id] = user;
-      }
-    });
-  }
+  const byId = userIds.length ? await fetchProfilesById(userIds) : {};
   list.forEach((video) => {
     const profile = withCachedAvatar(byId[video.userId] || { id: video.userId });
     video.avatarUrl = profilePhotoFromRow(profile) || video.avatarUrl || '';
@@ -2352,75 +2687,46 @@ export async function decorateReelsVideos(videos, viewerUserId = null) {
   const ids = list.map((v) => v.id).filter(Boolean);
   if (!ids.length || !useCloud()) return list;
 
+  const byVideo = (rows) => rows.reduce((acc, row) => {
+    acc[row.video_id] = (acc[row.video_id] || 0) + 1;
+    return acc;
+  }, {});
+
   try {
-    const { data: likeRows, error: likeError } = await supabase
-      .from('jump_video_likes')
-      .select('video_id, user_id')
-      .in('video_id', ids);
-    if (likeError) {
-      if (isMissingRelationError(likeError)) {
-        list.forEach((video) => {
-          video.likesAvailable = false;
-        });
-      }
-    } else {
-      const counts = {};
-      const liked = new Set();
-      (likeRows || []).forEach((row) => {
-        const vid = row.video_id;
-        counts[vid] = (counts[vid] || 0) + 1;
-        if (viewerUserId && row.user_id === viewerUserId) liked.add(vid);
-      });
-      list.forEach((video) => {
-        video.likeCount = counts[video.id] || 0;
-        video.liked = liked.has(video.id);
-      });
-    }
-  } catch (err) {
-    if (isMissingRelationError(err)) {
-      list.forEach((video) => {
-        video.likesAvailable = false;
-      });
-    }
+    const likeRows = await inChunks(ids, async (chunk) =>
+      rowsOf(await getDocs(query(collection(db, 'jump_video_likes'), where('video_id', 'in', chunk)))));
+    const counts = byVideo(likeRows);
+    const liked = new Set(likeRows.filter((r) => viewerUserId && r.user_id === viewerUserId).map((r) => r.video_id));
+    list.forEach((video) => {
+      video.likeCount = counts[video.id] || 0;
+      video.liked = liked.has(video.id);
+    });
+  } catch {
+    list.forEach((video) => {
+      video.likesAvailable = false;
+    });
   }
 
   if (viewerUserId) {
     try {
-      const { data: saveRows, error: saveError } = await supabase
-        .from('jump_video_saves')
-        .select('video_id')
-        .eq('user_id', viewerUserId)
-        .in('video_id', ids);
-      if (saveError) {
-        if (isMissingRelationError(saveError)) {
-          list.forEach((video) => {
-            video.savesAvailable = false;
-          });
-        }
-      } else {
-        const saved = new Set((saveRows || []).map((row) => row.video_id));
-        list.forEach((video) => {
-          video.saved = saved.has(video.id);
-        });
-      }
-    } catch (err) {
-      if (isMissingRelationError(err)) {
-        list.forEach((video) => {
-          video.savesAvailable = false;
-        });
-      }
+      const saveRows = await inChunks(ids, async (chunk) =>
+        rowsOf(await getDocs(query(collection(db, 'jump_video_saves'), where('user_id', '==', viewerUserId), where('video_id', 'in', chunk)))));
+      const saved = new Set(saveRows.map((row) => row.video_id));
+      list.forEach((video) => {
+        video.saved = saved.has(video.id);
+      });
+    } catch {
+      list.forEach((video) => {
+        video.savesAvailable = false;
+      });
     }
   }
 
   try {
-    const { data: commentRows } = await supabase
-      .from('jump_video_comments')
-      .select('video_id')
-      .in('video_id', ids);
-    const commentCounts = {};
-    (commentRows || []).forEach((row) => {
-      commentCounts[row.video_id] = (commentCounts[row.video_id] || 0) + 1;
-    });
+    const blocked = await getBlockedUserIds();
+    const commentRows = await inChunks(ids, async (chunk) =>
+      rowsOf(await getDocs(query(collection(db, 'jump_video_comments'), where('video_id', 'in', chunk)))));
+    const commentCounts = byVideo(commentRows.filter((r) => !blocked.has(String(r.user_id))));
     list.forEach((video) => {
       video.commentCount = commentCounts[video.id] || 0;
     });
@@ -2433,143 +2739,67 @@ export async function decorateReelsVideos(videos, viewerUserId = null) {
 
 export async function toggleJumpVideoLike(videoId) {
   const session = await requireCloudUserSession();
-  if (!useCloud()) throw new Error('צריך חיבור כדי לעשות לייק');
-  if (!videoId) throw new Error('סרטון לא נמצא');
-
-  const { data: existing, error: selError } = await supabase
-    .from('jump_video_likes')
-    .select('video_id')
-    .eq('video_id', videoId)
-    .eq('user_id', session.user.id)
-    .maybeSingle();
-  if (selError) {
-    if (isMissingRelationError(selError)) {
-      throw new Error('לייקים עדיין לא פעילים. צריך להריץ את עדכון מסד הנתונים.');
+  if (!useCloud()) throw new Error(t('err.offlineLike'));
+  if (!videoId) throw new Error(t('err.videoNotFound'));
+  const ref = doc(db, 'jump_video_likes', `${videoId}_${session.user.id}`);
+  try {
+    if ((await getDoc(ref)).exists()) {
+      await deleteDoc(ref);
+      return { liked: false };
     }
-    throw new Error(socialWriteError(selError, 'הלייק נכשל'));
+    await setDoc(ref, { video_id: String(videoId), user_id: session.user.id, created_at: serverTimestamp() });
+    return { liked: true };
+  } catch (err) {
+    throw new Error(socialWriteError(err, t('err.likeFailed')));
   }
-
-  if (existing) {
-    const { error } = await supabase
-      .from('jump_video_likes')
-      .delete()
-      .eq('video_id', videoId)
-      .eq('user_id', session.user.id);
-    if (error) throw new Error(socialWriteError(error, 'הסרת הלייק נכשלה'));
-    return { liked: false };
-  }
-
-  const { error } = await supabase.from('jump_video_likes').insert({
-    video_id: videoId,
-    user_id: session.user.id,
-  });
-  if (error) {
-    if (error.code === '23505') return { liked: true };
-    if (isMissingRelationError(error)) {
-      throw new Error('לייקים עדיין לא פעילים. צריך להריץ את עדכון מסד הנתונים.');
-    }
-    throw new Error(socialWriteError(error, 'הלייק נכשל'));
-  }
-  return { liked: true };
 }
 
 export async function toggleJumpVideoSave(videoId) {
   const session = await requireCloudUserSession();
-  if (!useCloud()) throw new Error('צריך חיבור כדי לשמור');
-  if (!videoId) throw new Error('סרטון לא נמצא');
-
-  const { data: existing, error: selError } = await supabase
-    .from('jump_video_saves')
-    .select('video_id')
-    .eq('video_id', videoId)
-    .eq('user_id', session.user.id)
-    .maybeSingle();
-  if (selError) {
-    if (isMissingRelationError(selError)) {
-      throw new Error(SAVES_UNAVAILABLE_MSG);
+  if (!useCloud()) throw new Error(t('err.offlineSave'));
+  if (!videoId) throw new Error(t('err.videoNotFound'));
+  const ref = doc(db, 'jump_video_saves', `${videoId}_${session.user.id}`);
+  try {
+    if ((await getDoc(ref)).exists()) {
+      await deleteDoc(ref);
+      return { saved: false };
     }
-    throw new Error(socialWriteError(selError, 'השמירה נכשלה'));
+    await setDoc(ref, { video_id: String(videoId), user_id: session.user.id, created_at: serverTimestamp() });
+    return { saved: true };
+  } catch (err) {
+    throw new Error(socialWriteError(err, t('err.saveFailed')));
   }
-
-  if (existing) {
-    const { error } = await supabase
-      .from('jump_video_saves')
-      .delete()
-      .eq('video_id', videoId)
-      .eq('user_id', session.user.id);
-    if (error) throw new Error(socialWriteError(error, 'ההסרה מהשמורים נכשלה'));
-    return { saved: false };
-  }
-
-  const { error } = await supabase.from('jump_video_saves').insert({
-    video_id: videoId,
-    user_id: session.user.id,
-  });
-  if (error) {
-    if (error.code === '23505') return { saved: true };
-    if (isMissingRelationError(error)) {
-      throw new Error(SAVES_UNAVAILABLE_MSG);
-    }
-    throw new Error(socialWriteError(error, 'השמירה נכשלה'));
-  }
-  return { saved: true };
 }
 
 export async function getJumpVideoComments(videoId) {
   if (!videoId) return [];
   if (!useCloud()) return [];
-  const { data, error } = await supabase
-    .from('jump_video_comments')
-    .select('*')
-    .eq('video_id', videoId)
-    .order('created_at', { ascending: true });
-  if (error) {
-    if (isMissingRelationError(error)) return [];
-    throw new Error(socialWriteError(error, 'לא הצלחנו לטעון תגובות'));
+  let rows;
+  try {
+    rows = rowsOf(await getDocs(query(collection(db, 'jump_video_comments'), where('video_id', '==', String(videoId)))));
+  } catch (err) {
+    throw new Error(socialWriteError(err, t('err.loadComments')));
   }
-  return attachCommentProfileAvatars((data || []).map(normalizeVideoComment).filter(Boolean));
+  rows.sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0));
+  const comments = withoutBlockedUsers(rows.map(normalizeVideoComment).filter(Boolean), await getBlockedUserIds());
+  return attachCommentProfileAvatars(comments);
 }
 
 export async function addJumpVideoComment(videoId, text) {
-  const session = await requireCloudUserSession();
+  await requireCloudUserSession();
   const trimmed = String(text || '').trim();
-  if (!trimmed) throw new Error('כתבו תגובה');
-  if (!useCloud()) throw new Error('צריך חיבור כדי להגיב');
-  if (!videoId) throw new Error('סרטון לא נמצא');
-
-  const row = {
-    id: uid(),
-    video_id: videoId,
-    user_id: session.user.id,
-    display_name: sessionDisplayName(session),
-    text: trimmed,
-    created_at: new Date().toISOString(),
-  };
-
-  const { data, error } = await supabase
-    .from('jump_video_comments')
-    .insert(row)
-    .select()
-    .single();
-  if (error) {
-    if (isMissingRelationError(error)) {
-      throw new Error('תגובות עדיין לא פעילות. נסו שוב מאוחר יותר.');
-    }
-    throw new Error(socialWriteError(error, 'שליחת התגובה נכשלה'));
+  if (!trimmed) throw new Error(t('err.writeComment'));
+  if (!useCloud()) throw new Error(t('err.offlineComment'));
+  if (!videoId) throw new Error(t('err.videoNotFound'));
+  try {
+    // Through the Worker: it writes the comment and pushes the reel's owner.
+    const row = await callWorkerApi('/api/reels/comment', { video_id: String(videoId), text: trimmed });
+    return normalizeVideoComment(row);
+  } catch (err) {
+    throw new Error(socialWriteError(err, t('err.commentFailed')));
   }
-  return normalizeVideoComment(data || row);
 }
 
-function resolveStorageSignedUrl(signedUrl) {
-  const raw = String(signedUrl || '');
-  if (!raw) return '';
-  if (/^https?:\/\//i.test(raw)) return raw;
-  const base = String(SUPABASE_URL || '').replace(/\/$/, '');
-  if (raw.startsWith('/storage/v1')) return `${base}${raw}`;
-  if (raw.startsWith('storage/v1')) return `${base}/${raw}`;
-  if (raw.startsWith('/')) return `${base}/storage/v1${raw}`;
-  return `${base}/storage/v1/${raw}`;
-}
 
 export const UPLOAD_CANCELLED = 'UPLOAD_CANCELLED';
 
@@ -2584,6 +2814,7 @@ function cancelledUploadError() {
   return err;
 }
 
+/** PUT with upload progress; resolves to the response text. */
 function xhrPutFile(url, file, { contentType, headers = {}, onProgress, signal } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -2617,11 +2848,19 @@ function xhrPutFile(url, file, { contentType, headers = {}, onProgress, signal }
           total: file.size,
           indeterminate: false,
         });
-        resolve();
+        resolve(xhr.responseText);
         return;
       }
-      const err = new Error(xhr.responseText || `upload ${xhr.status}`);
+      let code = '';
+      try {
+        code = JSON.parse(xhr.responseText || '{}')?.error || '';
+      } catch {
+        /* not JSON */
+      }
+      const err = new Error(code || `upload ${xhr.status}`);
       err.status = xhr.status;
+      err.statusCode = xhr.status;
+      err.code = code;
       err.responseText = xhr.responseText;
       reject(err);
     };
@@ -2639,52 +2878,6 @@ function xhrPutFile(url, file, { contentType, headers = {}, onProgress, signal }
   });
 }
 
-async function uploadJumpVideoObject(path, file, onProgress, accessToken, signal) {
-  // Never send `video/webm;codecs=...` — the bucket allow-list only matches base MIME types.
-  const contentType = jumpVideoContentType(file) || 'video/mp4';
-  if (!accessToken) throw new Error('צריך להתחבר');
-  if (signal?.aborted) throw cancelledUploadError();
-  const authHeaders = {
-    apikey: SUPABASE_KEY,
-    Authorization: `Bearer ${accessToken}`,
-  };
-
-  const signed = await supabase.storage.from('jump-videos').createSignedUploadUrl(path);
-  if (signal?.aborted) throw cancelledUploadError();
-  if (!signed.error && (signed.data?.signedUrl || signed.data?.token)) {
-    const url =
-      resolveStorageSignedUrl(signed.data.signedUrl) ||
-      `${String(SUPABASE_URL).replace(/\/$/, '')}/storage/v1/object/upload/sign/${path}?token=${encodeURIComponent(signed.data.token)}`;
-    try {
-      await xhrPutFile(url, file, { contentType, onProgress, signal });
-      return;
-    } catch (err) {
-      if (isUploadCancelled(err)) throw err;
-      try {
-        await xhrPutFile(url, file, { contentType, headers: authHeaders, onProgress, signal });
-        return;
-      } catch (retryErr) {
-        if (isUploadCancelled(retryErr)) throw retryErr;
-        /* fetch upload below — no byte progress */
-      }
-    }
-  }
-
-  if (signal?.aborted) throw cancelledUploadError();
-  onProgress?.({ phase: 'upload', loaded: 0, total: file.size, indeterminate: true, cancelLocked: true });
-  const { error: uploadError } = await supabase.storage.from('jump-videos').upload(path, file, {
-    cacheControl: '3600',
-    upsert: false,
-    contentType,
-  });
-  if (uploadError) throw uploadError;
-  onProgress?.({
-    phase: 'upload',
-    loaded: file.size,
-    total: file.size,
-    indeterminate: false,
-  });
-}
 
 export async function addJumpVideo({ spotId, spotName, caption = '', file, onProgress, signal } = {}) {
   if (typeof window !== 'undefined') window.__sendersBusy = (window.__sendersBusy || 0) + 1;
@@ -2717,109 +2910,57 @@ async function sanitizeVideoForUpload(file) {
 async function addJumpVideoInner({ spotId, spotName, caption = '', file, onProgress, signal } = {}) {
   file = await sanitizeVideoForUpload(file);
   const session = await requireCloudUserSession();
-  if (!useCloud()) throw new Error('העלאת סרטונים דורשת חיבור.');
-  const userId = session.user.id;
-  const accessToken = session.accessToken;
-  if (!userId || !accessToken) throw new Error('צריך להתחבר');
+  if (!useCloud()) throw new Error(t('err.offlineUpload'));
+  if (!session.user.id || !session.accessToken) throw new Error(t('err.signIn'));
   const resolvedName = String(spotName || '').trim();
   const resolvedId = String(spotId || '').trim() || (resolvedName ? `custom:${resolvedName}` : '');
-  if (!resolvedName && !resolvedId) throw new Error('נא לתייג ספוט');
+  if (!resolvedName && !resolvedId) throw new Error(t('err.tagSpot'));
   const check = validateVideoFile(file, MAX_JUMP_VIDEO_BYTES);
   if (!check.ok) throw new Error(check.error);
-  const uploadType = check.type;
 
-  const MIME_EXT = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/3gpp': '3gp', 'video/3gpp2': '3g2' };
-  const rawExt = String(file.name || '').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '');
-  const ext = (rawExt && JUMP_VIDEO_EXT_MIME[rawExt] === uploadType) ? rawExt : MIME_EXT[uploadType];
-  const path = `${userId}/${uid()}.${ext}`;
+  // 1. Bytes -> R2 through the Worker (it picks videos/<uid>/<uuid>.<ext>).
   logJumpPublish('storage-start', { bytes: file.size, spotId: resolvedId });
+  let uploaded;
   try {
-    await uploadJumpVideoObject(path, file, onProgress, accessToken, signal);
+    uploaded = await uploadMedia('video', file, { onProgress, signal });
   } catch (uploadError) {
-    if (isUploadCancelled(uploadError)) {
-      await supabase.storage.from('jump-videos').remove([path]).catch(() => {});
-      throw uploadError;
-    }
-    logJumpPublish('storage-fail', {
-      code: uploadError?.code || uploadError?.statusCode,
-      message: uploadError?.message,
-    });
-    if (isMissingTableError(uploadError) || /bucket not found/i.test(String(uploadError?.message || ''))) {
-      throw new Error('העלאת סרטונים עדיין לא פעילה. נסו שוב מאוחר יותר.');
-    }
+    if (isUploadCancelled(uploadError)) throw uploadError;
+    logJumpPublish('storage-fail', { code: uploadError?.code || uploadError?.statusCode, message: uploadError?.message });
+    if (uploadError?.status === 413 || uploadError?.code === 'too_large') throw new Error(t('err.videoTooBig'));
+    if (uploadError?.status === 415 || uploadError?.code === 'bad_type') throw new Error(t('err.videoBadType'));
+    if (uploadError?.code === 'media_not_configured') throw new Error(t('err.uploadUnavailable'));
+    if (isPermissionWriteError(uploadError) || uploadError?.status === 403) throw new Error(VIDEO_ERR.forbidden);
     throw new Error(uploadErrorMessage(uploadError, file.size));
   }
   logJumpPublish('storage-ok', { bytes: file.size });
 
+  const discard = () => callWorkerApi('/api/media/discard', { key: uploaded.key }).catch(() => {});
   if (signal?.aborted) {
-    await supabase.storage.from('jump-videos').remove([path]).catch(() => {});
+    await discard();
     throw cancelledUploadError();
   }
 
-  const { data: publicData } = supabase.storage.from('jump-videos').getPublicUrl(path);
-  const videoUrl = publicData?.publicUrl;
-  if (!videoUrl) {
-    await supabase.storage.from('jump-videos').remove([path]).catch(() => {});
-    logJumpPublish('public-url-fail');
-    throw new Error('העלאת הסרטון נכשלה');
-  }
-
+  // 2. The reel document, written by the Worker (checks the object and the account).
   onProgress?.({ phase: 'save', loaded: 1, total: 1, indeterminate: false, cancelLocked: true });
-
-  const live = await requireCloudUserSession();
-  const row = {
-    id: uid(),
-    user_id: live.user.id,
-    display_name: sessionDisplayName(live),
-    spot_id: resolvedId,
-    spot_name: resolvedName || 'ספוט',
-    caption: String(caption || '').trim().slice(0, 200),
-    video_url: videoUrl,
-  };
-
-  logJumpPublish('insert-start', { id: row.id, spotId: resolvedId });
-  let { data, error } = await supabase.from('jump_videos').insert(row).select().single();
-
-  if (error && (isPermissionWriteError(error) || isMissingTableError(error))) {
-    logJumpPublish('insert-retry-rpc', { code: error.code, message: error.message });
-    const rpc = await supabase.rpc('publish_jump_video', {
-      p_id: row.id,
-      p_spot_id: row.spot_id,
-      p_spot_name: row.spot_name,
-      p_caption: row.caption,
-      p_video_url: row.video_url,
+  logJumpPublish('insert-start', { spotId: resolvedId });
+  let data;
+  try {
+    data = await callWorkerApi('/api/reels/publish', {
+      key: uploaded.key,
+      spot_id: resolvedId,
+      spot_name: resolvedName || 'ספוט',
+      caption: String(caption || '').trim().slice(0, 200),
     });
-    if (!rpc.error && rpc.data) {
-      data = Array.isArray(rpc.data) ? rpc.data[0] : rpc.data;
-      error = null;
-    } else if (rpc.error && !isMissingRelationError(rpc.error)) {
-      error = rpc.error;
-    }
-  }
-
-  if (error || !data?.id) {
-    const existing = await supabase.from('jump_videos').select().eq('id', row.id).maybeSingle();
-    if (existing.data?.id) {
-      data = existing.data;
-      error = null;
-    }
-  }
-
-  if (error || !data?.id || !(data.video_url || data.videoUrl)) {
-    logJumpPublish('insert-fail', {
-      code: error?.code,
-      message: error?.message,
-      hint: error?.hint || error?.details,
-    });
-    await supabase.storage.from('jump-videos').remove([path]).catch(() => {});
-    throw new Error(jumpVideoInsertError(error, 'שמירת הסרטון נכשלה'));
+  } catch (err) {
+    logJumpPublish('insert-fail', { code: err?.code, message: err?.message });
+    await discard();
+    throw new Error(jumpVideoInsertError(err, t('err.videoSaveFailed')));
   }
 
   const published = normalizeJumpVideo(data);
   if (!published?.id || !published.videoUrl) {
-    await supabase.storage.from('jump-videos').remove([path]).catch(() => {});
     logJumpPublish('insert-empty');
-    throw new Error('שמירת הסרטון נכשלה');
+    throw new Error(t('err.videoSaveFailed'));
   }
   logJumpPublish('published', { id: published.id });
   return published;
@@ -2831,65 +2972,51 @@ export function canManageJumpVideo(video, session) {
   return isAdmin(session.profile, session.user);
 }
 
-function jumpVideoStoragePath(videoUrl) {
-  const raw = String(videoUrl || '');
-  const markers = ['/object/public/jump-videos/', '/object/sign/jump-videos/', '/object/authenticated/jump-videos/'];
-  for (const marker of markers) {
-    const idx = raw.indexOf(marker);
-    if (idx >= 0) {
-      return decodeURIComponent(raw.slice(idx + marker.length).split('?')[0]);
-    }
-  }
-  return '';
-}
 
 export async function updateJumpVideo(videoId, { caption, spotId, spotName } = {}) {
   const session = await requireCloudUserSession();
-  if (!useCloud()) throw new Error('צריך חיבור כדי לערוך');
-  if (!videoId) throw new Error('סרטון לא נמצא');
+  if (!useCloud()) throw new Error(t('err.offlineEdit'));
+  if (!videoId) throw new Error(t('err.videoNotFound'));
 
   const existing = await getJumpVideoById(videoId);
-  if (!existing) throw new Error('סרטון לא נמצא');
+  if (!existing) throw new Error(t('err.videoNotFound'));
   if (!canManageJumpVideo(existing, session)) {
-    throw new Error('אין הרשאה לערוך את הסרטון');
+    throw new Error(t('err.noEditPermission'));
   }
   const resolvedName = String(spotName || '').trim();
   const resolvedId = String(spotId || '').trim() || (resolvedName ? `custom:${resolvedName}` : '');
-  if (!resolvedName && !resolvedId) throw new Error('נא לתייג ספוט');
+  if (!resolvedName && !resolvedId) throw new Error(t('err.tagSpot'));
 
   const patch = {
     caption: String(caption || '').trim().slice(0, 200),
-    spot_id: resolvedId,
-    spot_name: resolvedName || 'ספוט',
+    spot_id: resolvedId.slice(0, 200),
+    spot_name: (resolvedName || 'ספוט').slice(0, 120),
   };
 
-  const { data, error } = await supabase
-    .from('jump_videos')
-    .update(patch)
-    .eq('id', videoId)
-    .select()
-    .single();
-  if (error) throw new Error(socialWriteError(error, 'שמירת העריכה נכשלה'));
-  return normalizeJumpVideo(data);
+  const ref = doc(db, 'jump_videos', String(videoId));
+  try {
+    await updateDoc(ref, patch);
+    return normalizeJumpVideo(fromDoc(await getDoc(ref)));
+  } catch (err) {
+    throw new Error(socialWriteError(err, t('err.editSaveFailed')));
+  }
 }
 
 export async function deleteJumpVideo(videoId) {
   const session = await requireCloudUserSession();
-  if (!useCloud()) throw new Error('צריך חיבור כדי למחוק');
-  if (!videoId) throw new Error('סרטון לא נמצא');
+  if (!useCloud()) throw new Error(t('err.offlineDelete'));
+  if (!videoId) throw new Error(t('err.videoNotFound'));
 
   const existing = await getJumpVideoById(videoId);
-  if (!existing) throw new Error('סרטון לא נמצא');
+  if (!existing) throw new Error(t('err.videoNotFound'));
   if (!canManageJumpVideo(existing, session)) {
-    throw new Error('אין הרשאה למחוק את הסרטון');
+    throw new Error(t('err.noDeletePermission'));
   }
-
-  const path = jumpVideoStoragePath(existing.videoUrl);
-  const { error } = await supabase.from('jump_videos').delete().eq('id', videoId);
-  if (error) throw new Error(socialWriteError(error, 'מחיקת הסרטון נכשלה'));
-
-  if (path) {
-    await supabase.storage.from('jump-videos').remove([path]).catch(() => {});
+  try {
+    // The Worker removes the reel, its comments/likes/saves and the R2 file.
+    await callWorkerApi('/api/reels/delete', { id: String(videoId) });
+  } catch (err) {
+    throw new Error(socialWriteError(err, t('err.videoDeleteFailed')));
   }
   return { id: videoId };
 }
@@ -2899,7 +3026,7 @@ export async function deleteJumpVideo(videoId) {
 async function requireAdminSession() {
   const session = await getSession();
   if (!session || !isAdmin(session.profile, session.user)) {
-    throw new Error('אין הרשאות מנהל');
+    throw new Error(t('err.notAdmin'));
   }
   return session;
 }
@@ -2908,12 +3035,22 @@ export async function getAllUsers() {
   await requireAdminSession();
 
   if (useCloud()) {
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('id, display_name, email, is_admin, status, created_at, last_login_at')
-      .order('display_name');
-    if (error) throw error;
-    return data || [];
+    const [profiles, accounts] = await Promise.all([
+      getDocs(collection(db, 'profiles')),
+      getDocs(collection(db, 'accounts')).catch(() => null),
+    ]);
+    const accountById = Object.fromEntries((accounts ? rowsOf(accounts) : []).map((a) => [a.id, a]));
+    return rowsOf(profiles)
+      .map((p) => ({
+        id: p.id,
+        display_name: p.display_name,
+        email: accountById[p.id]?.email || '',
+        is_admin: p.is_admin === true,
+        status: p.status,
+        created_at: p.created_at,
+        last_login_at: accountById[p.id]?.last_login_at || null,
+      }))
+      .sort((a, b) => String(a.display_name || '').localeCompare(String(b.display_name || '')));
   }
 
   ensureLocalInvitations();
@@ -2941,60 +3078,67 @@ export async function updateUserRole(userId, makeAdmin) {
     const users = await getAllUsers();
     const activeAdmins = users.filter((u) => u.is_admin && u.status !== 'disabled' && u.id !== userId);
     if (activeAdmins.length === 0) {
-      throw new Error('לא ניתן להסיר את המנהל האחרון');
+      throw new Error(t('err.lastAdminRemove'));
     }
   }
 
   if (useCloud()) {
-    const { data, error } = await supabase
-      .from('profiles')
-      .update({ is_admin: makeAdmin })
-      .eq('id', userId)
-      .select()
-      .single();
-    if (error) throw error;
-    await logAudit('USER_ROLE_CHANGED', userId, makeAdmin ? 'promoted to admin' : 'demoted to user');
-    return data;
+    // Server-only role (profiles/{uid}/private/authority) + audit log, through the Worker.
+    try {
+      await callWorkerApi('/api/admin/users/role', { user_id: userId, admin: Boolean(makeAdmin) });
+    } catch (err) {
+      throw new Error(adminErrorMessage(err));
+    }
+    return getProfile(userId);
   }
 
   const users = read(LS_USERS);
   const user = users.find((u) => u.id === userId);
-  if (!user) throw new Error('משתמש לא נמצא');
+  if (!user) throw new Error(t('err.userNotFound'));
   user.is_admin = makeAdmin;
   write(LS_USERS, users);
   await logAudit('USER_ROLE_CHANGED', userId, makeAdmin ? 'promoted to admin' : 'demoted to user');
   return user;
 }
 
+/** Worker admin error codes -> UI text. */
+function adminErrorMessage(err) {
+  const code = String(err?.code || '');
+  const map = {
+    last_admin: t('err.lastAdmin'),
+    cannot_disable_self: t('err.cannotDisableSelf'),
+    cannot_delete_self: t('err.cannotDeleteSelf'),
+    user_not_found: t('err.userNotFound'),
+    forbidden: t('err.notAdmin'),
+    not_approved: t('err.notAdmin'),
+    network: t('err.noServer'),
+  };
+  return map[code] || (code ? t('err.actionFailedCode', { code }) : t('err.actionFailed'));
+}
+
 export async function updateUserStatus(userId, status) {
   invalidateSessionCache();
   const session = await requireAdminSession();
   if (userId === session.profile.id && status === 'disabled') {
-    throw new Error('לא ניתן להשבית את החשבון שלך');
+    throw new Error(t('err.cannotDisableSelf'));
   }
 
   if (useCloud()) {
-    const { data, error } = await supabase
-      .from('profiles')
-      .update({ status })
-      .eq('id', userId)
-      .select()
-      .single();
-    if (error) throw error;
-    await logAudit(
-      status === 'disabled' ? 'USER_DISABLED' : status === 'pending' ? 'USER_PENDING' : 'USER_REACTIVATED',
-      userId,
-      status
-    );
-    return data;
+    // Approve / disable through the Worker: it also pushes "your account is approved" and audits.
+    try {
+      await callWorkerApi('/api/admin/users/status', { user_id: userId, status });
+    } catch (err) {
+      throw new Error(adminErrorMessage(err));
+    }
+    return getProfile(userId);
   }
 
   const users = read(LS_USERS);
   const user = users.find((u) => u.id === userId);
-  if (!user) throw new Error('משתמש לא נמצא');
+  if (!user) throw new Error(t('err.userNotFound'));
   if (user.is_admin && status === 'disabled') {
     const activeAdmins = users.filter((u) => u.is_admin && u.status !== 'disabled' && u.id !== userId);
-    if (activeAdmins.length === 0) throw new Error('לא ניתן להשבית את המנהל האחרון');
+    if (activeAdmins.length === 0) throw new Error(t('err.lastAdminDisable'));
   }
   user.status = status;
   write(LS_USERS, users);
@@ -3008,34 +3152,29 @@ export async function updateUserStatus(userId, status) {
 
 export async function deleteUser(userId) {
   const session = await requireAdminSession();
-  if (!userId) throw new Error('משתמש לא נמצא');
+  if (!userId) throw new Error(t('err.userNotFound'));
   if (userId === session.profile.id) {
-    throw new Error('לא ניתן למחוק את החשבון שלך');
+    throw new Error(t('err.cannotDeleteSelf'));
   }
 
   if (useCloud()) {
-    const { error } = await supabase.rpc('admin_delete_user', { target_id: userId });
-    if (error) {
-      const msg = String(error.message || '');
-      // Only "function not found" (PostgREST PGRST202) means the SQL is missing.
-      // Permission errors etc. also mention the function name, so don't match on text.
-      if (error.code === 'PGRST202') {
-        throw new Error('מחיקה דורשת הרצת SQL ב-Supabase (022_admin_delete_user_live).');
-      }
-      throw new Error(msg || 'מחיקת המשתמש נכשלה');
+    try {
+      await callWorkerApi('/api/admin/users/delete', { user_id: userId });
+    } catch (err) {
+      throw new Error(adminErrorMessage(err));
     }
     return { id: userId };
   }
 
   const users = read(LS_USERS);
   const idx = users.findIndex((u) => u.id === userId);
-  if (idx === -1) throw new Error('משתמש לא נמצא');
+  if (idx === -1) throw new Error(t('err.userNotFound'));
   const [removed] = users.splice(idx, 1);
   if (removed?.is_admin) {
     const activeAdmins = users.filter((u) => u.is_admin && u.status !== 'disabled');
     if (activeAdmins.length === 0) {
       users.splice(idx, 0, removed);
-      throw new Error('לא ניתן למחוק את המנהל האחרון');
+      throw new Error(t('err.lastAdminDelete'));
     }
   }
   write(LS_USERS, users);
@@ -3049,12 +3188,7 @@ export async function getInvitations() {
   await requireAdminSession();
 
   if (useCloud()) {
-    const { data, error } = await supabase
-      .from('invitations')
-      .select('*')
-      .order('created_at', { ascending: false });
-    if (error) throw error;
-    return data || [];
+    return rowsOf(await getDocs(collection(db, 'invitations'))).sort(byNewest());
   }
 
   return ensureLocalInvitations();
@@ -3063,14 +3197,14 @@ export async function getInvitations() {
 export async function addInvitation(email) {
   const session = await requireAdminSession();
   const normalized = email.toLowerCase().trim();
-  if (!normalized) throw new Error('נא להזין אימייל');
+  if (!normalized) throw new Error(t('err.enterEmail'));
 
   const alreadyInvited = await isEmailInvited(normalized);
   const users = await getAllUsers();
   if (users.some((u) => (u.email || '').toLowerCase() === normalized)) {
-    throw new Error('משתמש עם אימייל זה כבר קיים');
+    throw new Error(t('err.userExists'));
   }
-  if (alreadyInvited) throw new Error('ההזמנה כבר קיימת');
+  if (alreadyInvited) throw new Error(t('err.inviteExists'));
 
   const invite = {
     id: uid(),
@@ -3081,10 +3215,9 @@ export async function addInvitation(email) {
   };
 
   if (useCloud()) {
-    const { data, error } = await supabase.from('invitations').insert(invite).select().single();
-    if (error) throw error;
+    await setDoc(doc(db, 'invitations', invite.id), { ...invite, created_at: serverTimestamp() });
     await logAudit('INVITATION_CREATED', null, normalized);
-    return data;
+    return invite;
   }
 
   const invitations = ensureLocalInvitations();
@@ -3098,9 +3231,9 @@ export async function revokeInvitation(invitationId) {
   await requireAdminSession();
 
   if (useCloud()) {
-    const { data: row } = await supabase.from('invitations').select('email').eq('id', invitationId).single();
-    const { error } = await supabase.from('invitations').delete().eq('id', invitationId);
-    if (error) throw error;
+    const ref = doc(db, 'invitations', String(invitationId));
+    const row = fromDoc(await getDoc(ref).catch(() => null));
+    await deleteDoc(ref);
     await logAudit('INVITATION_REVOKED', null, row?.email || invitationId);
     return;
   }
@@ -3114,13 +3247,7 @@ export async function getAuditLog(limit = 50) {
   await requireAdminSession();
 
   if (useCloud()) {
-    const { data, error } = await supabase
-      .from('audit_log')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(limit);
-    if (error) throw error;
-    return data || [];
+    return rowsOf(await getDocs(query(collection(db, 'audit_log'), orderBy('created_at', 'desc'), qLimit(limit))));
   }
 
   return read(LS_AUDIT_LOG, []).slice(0, limit);
@@ -3140,20 +3267,15 @@ export async function getUserStats(userId) {
   };
 }
 
-export const REGION_LABELS = {
-  north: 'צפון',
-  center: 'מרכז',
-  south: 'דרום',
-};
+// Labels in the current language (read when used).
+function labelMap(prefix, keys) {
+  const out = {};
+  for (const k of keys) Object.defineProperty(out, k, { enumerable: true, get: () => t(`${prefix}.${k}`) });
+  return Object.freeze(out);
+}
 
-export const ACCESSIBILITY_LABELS = {
-  easy: 'קל',
-  medium: 'בינוני',
-  hard: 'קשה',
-};
+export const REGION_LABELS = labelMap('region', ['north', 'center', 'south']);
 
-export const ENTRY_LABELS = {
-  deep: 'כניסה עמוקה',
-  shallow: 'כניסה רדודה',
-  unknown: 'לא ידוע',
-};
+export const ACCESSIBILITY_LABELS = labelMap('access', ['easy', 'medium', 'hard']);
+
+export const ENTRY_LABELS = labelMap('entry', ['deep', 'shallow', 'unknown']);

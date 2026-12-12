@@ -1,0 +1,252 @@
+# iOS app (Capacitor, docs/native-apps.md) -> TestFlight (internal testers).
+#   prod -> co.aviz.senders     "Senders"     (config/prod.env, Firebase senders-aviz,     App Store app id 6846501258)
+#   dev  -> co.aviz.senders.dev "Senders Dev" (config/dev.env,  Firebase senders-aviz-dev)
+# When it runs (same triggers as Freestyle's ios-release.yml):
+#   - every push to main -> prod;
+#   - a push to any other branch only if the head commit message contains [ios] -> dev, or [ios-prod] -> prod
+#     (prod from a branch is for the first TestFlight builds, before this file is on main);
+#   - by hand: gh workflow run ios-release.yml --ref <branch> -f env=prod|dev (default prod; builds that ref).
+#     workflow_dispatch works only once this file is on the default branch (main).
+# Other pushes start the workflow but skip every job (job-level `if`), which costs no runner minutes.
+# App Store submission is not part of this pipeline. Team 6JUBUYK73K.
+#
+# macOS minutes cost 10x: the ubuntu `web` job runs the tests and the web build, the macOS job only syncs,
+# archives and uploads. A newer build of the same environment cancels the running one.
+# Missing secrets never turn the run red: `config` reports them (warning annotations) and skips what needs them.
+# Secrets (step-scoped, names in docs/native-apps.md "Secrets"):
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_CONTENT (base64 of the App Store Connect API .p8)   sigh (read-only) + TestFlight
+#   IOS_DIST_CERT_P12_BASE64, IOS_DIST_CERT_PASSWORD (the one Apple Distribution cert + key, .p12)
+#   GOOGLE_SERVICE_INFO_PLIST_DEV|_PROD (base64, never committed)                          optional: turns push on
+#   Firebase web config + Google client ids are NOT secrets: config/<env>.env.
+# Signing (docs/native-apps.md "iOS signing in CI"): manual, that certificate in a temporary keychain + the App Store
+# profile fetched read-only. CI never creates certificates or profiles; the guard step fails the build if the
+# Fastfile could. Build number = max(latest TestFlight build + 1, run_number) (ios/App/fastlane/Fastfile).
+name: iOS release
+
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: "Environment (prod = co.aviz.senders, dev = co.aviz.senders.dev)"
+        type: choice
+        options: [prod, dev]
+        default: prod
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+# A newer build of the same environment cancels the running one. Runs that build nothing (a push without [ios]
+# outside main) get their own group (run_id), so they never cancel a running build.
+concurrency:
+  group: ios-${{ github.event_name == 'workflow_dispatch' && inputs.env || ((github.ref_name == 'main' || contains(github.event.head_commit.message, '[ios-prod]')) && 'prod' || 'dev') }}-${{ (github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || (contains(github.event.head_commit.message, '[ios]') || contains(github.event.head_commit.message, '[ios-prod]'))) && 'build' || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  config:
+    # Manual run, every push to main, or a push whose head commit message contains [ios].
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || (contains(github.event.head_commit.message, '[ios]') || contains(github.event.head_commit.message, '[ios-prod]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      env_name: ${{ steps.check.outputs.env_name }}
+      can_build: ${{ steps.check.outputs.can_build }}
+      can_upload: ${{ steps.check.outputs.can_upload }}
+    env:
+      ENV_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.env || ((github.ref_name == 'main' || contains(github.event.head_commit.message, '[ios-prod]')) && 'prod' || 'dev') }}
+      HAS_PLIST_PROD: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_PROD != '' }}
+      HAS_PLIST_DEV: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_DEV != '' }}
+      HAS_ASC_KEY_ID: ${{ secrets.ASC_KEY_ID != '' }}
+      HAS_ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID != '' }}
+      HAS_ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT != '' }}
+      HAS_IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 != '' }}
+      HAS_IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            config
+            scripts/firebase-config-status.mjs
+          sparse-checkout-cone-mode: false
+
+      - id: check
+        run: |
+          case "$ENV_NAME" in prod|dev) ;; *) echo "::error::env must be prod or dev, got '$ENV_NAME'"; exit 1;; esac
+          echo "env_name=$ENV_NAME" >> "$GITHUB_OUTPUT"
+          build=true; upload=true
+          node scripts/firebase-config-status.mjs "$ENV_NAME" > "$RUNNER_TEMP/fb"
+          if ! grep -q '^firebase_ok=true$' "$RUNNER_TEMP/fb"; then
+            miss=$(sed -n 's/^missing=//p' "$RUNNER_TEMP/fb")
+            echo "::warning title=iOS build skipped::config/${ENV_NAME}.env Firebase values are placeholders ($miss). Dev apps never fall back to the prod project."
+            build=false; upload=false
+          fi
+          plist="HAS_PLIST_${ENV_NAME^^}"
+          [ "${!plist}" = true ] || echo "::warning title=Push off::GOOGLE_SERVICE_INFO_PLIST_${ENV_NAME^^} not set: the app is built without push notifications."
+          missing=""
+          for v in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_CONTENT IOS_DIST_CERT_P12_BASE64 IOS_DIST_CERT_PASSWORD; do
+            n="HAS_$v"; [ "${!n}" = true ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::warning title=TestFlight skipped::Missing signing / App Store Connect secrets:$missing. The web part still runs; no iOS build or upload (docs/native-apps.md \"iOS signing in CI\")."
+            upload=false
+          fi
+          { echo "can_build=$build"; echo "can_upload=$upload"; } >> "$GITHUB_OUTPUT"
+
+  web:
+    needs: config
+    if: needs.config.outputs.can_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ENV_NAME: ${{ needs.config.outputs.env_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Tests
+        run: npm test
+
+      # VITE_FIREBASE_* and VITE_GOOGLE_*_CLIENT_ID come from config/<env>.env (public, committed). Real env vars
+      # override config/<env>.env (vite.config.js). Public values only.
+      - name: Build the web app (config/${{ env.ENV_NAME }}.env)
+        env:
+          # Optional repo variables (not secrets): override of the API/share origin (e.g. a custom domain later);
+          # config/<env>.env already points at the workers.dev host. Empty = config/<env>.env.
+          VITE_APP_ORIGIN: ${{ (env.ENV_NAME == 'prod' && vars.APP_ORIGIN_PROD || '') || (env.ENV_NAME == 'dev' && vars.APP_ORIGIN_DEV || '') }}
+          VITE_PUSH_ENABLED: ${{ ((env.ENV_NAME == 'prod' && secrets.GOOGLE_SERVICE_INFO_PLIST_PROD || '') || (env.ENV_NAME == 'dev' && secrets.GOOGLE_SERVICE_INFO_PLIST_DEV || '')) != '' }}
+        run: |
+          npx vite build --mode "$ENV_NAME"
+          # Strict release check: secrets, the other environment's values or __MISSING_ placeholders fail.
+          node scripts/check-env-bundle.mjs "$ENV_NAME"
+
+      - name: App web bundle (no service worker, downscaled photos)
+        run: node scripts/prepare-native-web.mjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-web-${{ env.ENV_NAME }}
+          path: native-web/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  ios:
+    needs: [config, web]
+    if: needs.config.outputs.can_upload == 'true'
+    # Pinned image + Xcode (docs/native-apps.md "Xcode pin"). From April 2027 App Store uploads need the
+    # iOS 27 SDK (Xcode 27); bump both pins then.
+    runs-on: macos-26
+    timeout-minutes: 60
+    # Only non-secret values at job level. ASC_* and IOS_DIST_CERT_* secrets are scoped to the individual
+    # steps that need them so third-party actions never see them. GITHUB_RUN_NUMBER is set by Actions.
+    env:
+      ENV_NAME: ${{ needs.config.outputs.env_name }}
+      APP_IDENTIFIER: ${{ needs.config.outputs.env_name == 'prod' && 'co.aviz.senders' || 'co.aviz.senders.dev' }}
+      SPM_CLONED_SOURCE_PACKAGES: ${{ github.workspace }}/ios/App/build/SourcePackages
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 26.6 (pinned)
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      # node_modules holds Capacitor's iOS sources and the plugin packages SPM builds from.
+      - run: npm ci
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-web-${{ env.ENV_NAME }}
+          path: native-web
+
+      # Google URL scheme from config/<env>.env VITE_GOOGLE_IOS_CLIENT_ID.
+      - name: Bundle id, display name and Google URL scheme for ${{ env.ENV_NAME }}
+        run: node scripts/ios-env-xcconfig.mjs "$ENV_NAME"
+
+      # Not read by the current push design (the APNs token goes to the Worker), kept next to the app for
+      # a future Firebase SDK; never committed (.gitignore), removed at the end of the job.
+      - name: Firebase config (optional)
+        env:
+          PLIST_B64: ${{ (env.ENV_NAME == 'prod' && secrets.GOOGLE_SERVICE_INFO_PLIST_PROD || '') || (env.ENV_NAME == 'dev' && secrets.GOOGLE_SERVICE_INFO_PLIST_DEV || '') }}
+        run: |
+          f=ios/App/App/GoogleService-Info.plist
+          if [ -n "$PLIST_B64" ]; then
+            printf '%s' "$PLIST_B64" | base64 -d > "$f"
+            # Sanity check: dev must be senders-aviz-dev / 1080770441179, prod senders-aviz / 249607581768 (and equal to
+            # config/<env>.env), for this bundle id. Prints match/no-match only; a wrong file fails the build.
+            case "$ENV_NAME" in prod) want_project=senders-aviz; want_sender=249607581768;; dev) want_project=senders-aviz-dev; want_sender=1080770441179;; esac
+            project=$(sed -n 's/^VITE_FIREBASE_PROJECT_ID=//p' "config/$ENV_NAME.env")
+            sender=$(sed -n 's/^VITE_FIREBASE_MESSAGING_SENDER_ID=//p' "config/$ENV_NAME.env")
+            ok=match
+            [ "$project" = "$want_project" ] && [ "$sender" = "$want_sender" ] || ok="NO MATCH"
+            [ "$(plutil -extract PROJECT_ID raw "$f" 2>/dev/null)" = "$want_project" ] || ok="NO MATCH"
+            [ "$(plutil -extract GCM_SENDER_ID raw "$f" 2>/dev/null)" = "$want_sender" ] || ok="NO MATCH"
+            [ "$(plutil -extract BUNDLE_ID raw "$f" 2>/dev/null)" = "$APP_IDENTIFIER" ] || ok="NO MATCH"
+            echo "GoogleService-Info.plist: $ok"
+            if [ "$ok" != match ]; then
+              echo "::error title=GoogleService-Info.plist::GOOGLE_SERVICE_INFO_PLIST_${ENV_NAME^^} is not for $want_project / $APP_IDENTIFIER"
+              exit 1
+            fi
+          fi
+
+      - name: Capacitor sync
+        env:
+          SENDERS_ENV: ${{ env.ENV_NAME }}
+        run: npx cap sync ios
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ${{ env.SPM_CLONED_SOURCE_PACKAGES }}
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/App/CapApp-SPM/Package.swift', 'ios/App/**/Package.resolved', 'package-lock.json') }}
+          restore-keys: spm-${{ runner.os }}-
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: ios/App
+
+      # No secrets here. Fails if the Fastfile could create certificates or profiles
+      # (-allowProvisioningUpdates, automatic signing, cert/get_certificates, match or sigh without readonly).
+      - name: "Guard: CI never creates signing certificates"
+        run: ruby scripts/check-ios-signing-guard.rb ios/App/fastlane/Fastfile
+
+      # Manual signing, read-only App Store profile, upload_to_testflight with skip_waiting_for_build_processing.
+      - name: Build and upload to TestFlight
+        working-directory: ios/App
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
+          IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+        run: bundle exec fastlane beta
+
+      - name: Remove the Firebase config
+        if: always()
+        run: rm -f ios/App/App/GoogleService-Info.plist
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fastlane-logs-${{ env.ENV_NAME }}
+          path: |
+            ~/Library/Logs/gym
+            ios/App/fastlane/report.xml
+          if-no-files-found: ignore

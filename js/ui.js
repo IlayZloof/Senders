@@ -1,11 +1,12 @@
 import { APP_VERSION } from './version.js';
 import { shouldReloadForVersion, isSoftKeyboardOpen, visualViewportBottomShift } from './data-guards.js';
-import { getSession, invalidateSessionCache, signOut, isAdmin, hasApprovedAccess, isWaitingAccess, getUnreadNotificationCount, buildLoginUrl } from './store.js';
+import { getSession, invalidateSessionCache, signOut, isAdmin, hasApprovedAccess, isWaitingAccess, getUnreadNotificationCount, buildLoginUrl, callWorkerApi } from './store.js';
 import { prefetchReelsShellAndFeed } from './reels-prefetch.js';
 import { initFooter } from './footer.js';
 import { initThemeControl } from './theme.js';
-import { applyDocumentLang, applyI18n, dateLocale, readLang, setLang, t } from './i18n.js';
+import { applyDocumentLang, applyI18n, dateLocale, legalHref, readLang, setLang, t } from './i18n.js';
 import { displaySpotDescription, displaySpotHeightLabel } from './spot-locale.js';
+import { isNative } from './native/platform.js';
 
 const USERS_NAV_ID = 'navUsersLink';
 const ADMIN_NAV_ID = 'navAdminLink';
@@ -27,9 +28,11 @@ const INFO_NAV = [
   { href: 'about.html', labelKey: 'nav.about' },
   { href: 'safety.html', labelKey: 'nav.safety' },
   { href: 'faq.html', labelKey: 'nav.faq' },
-  { href: 'terms.html', labelKey: 'nav.terms' },
-  { href: 'privacy.html', labelKey: 'nav.privacy' },
+  { href: 'terms.html', labelKey: 'nav.terms', legal: 'terms' },
+  { href: 'privacy.html', labelKey: 'nav.privacy', legal: 'privacy' },
   { href: CONTACT_HREF, labelKey: 'nav.contact' },
+  // Signed-in only (not on login / waiting / the public legal pages): language + account deletion.
+  { href: 'edit-profile.html#settings', labelKey: 'nav.settings', signedIn: true },
 ];
 
 const ICON_HOME = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1v-9.5z"/></svg>';
@@ -52,6 +55,9 @@ function ensureBrandLogo() {
 }
 
 function registerServiceWorker() {
+  // No service worker (and no stale-version reload) inside the iOS/Android app: the web bundle is
+  // shipped in the app itself and updates with the app (docs/native-apps.md).
+  if (isNative()) return;
   if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return;
   navigator.serviceWorker.register('/sw.js').then((reg) => {
     startStaleVersionGuard(reg);
@@ -127,17 +133,23 @@ function scheduleReelsPrefetch() {
   });
 }
 
-const ACCESS_OPEN_PAGES = new Set(['login.html', 'waiting.html']);
+// Public without signing in: auth pages + the legal / support pages the App Store and Google Play
+// link to (privacy, terms, support, delete-account; /en/... versions share the file names) and the
+// safety disclaimer they reference.
+const ACCESS_OPEN_PAGES = new Set([
+  'login.html', 'waiting.html',
+  'privacy.html', 'terms.html', 'support.html', 'delete-account.html', 'safety.html',
+]);
 
 /**
  * Optimistic access hint. Every page used to stay behind the blank #accessGate
- * until Supabase answered the session + profile lookup (several round-trips to
+ * until the backend answered the session + profile lookup (several round-trips to
  * Tokyo), which is why switching to Reels felt like a multi-second wait.
  * After a verified "approved" result we remember the user id for a while; on
- * the next page load, if the same Supabase user is still signed in locally,
+ * the next page load, if the same Firebase user is still signed in locally,
  * the chrome is shown immediately and the real check still runs right after
  * (and re-locks / redirects if access was revoked). This is UI-only: data is
- * still protected by RLS and every loader still calls canUseSite().
+ * still protected by Firestore rules and every loader still calls canUseSite().
  */
 const ACCESS_HINT_KEY = 'senders_access_hint';
 const ACCESS_HINT_TTL_MS = 6 * 60 * 60 * 1000;
@@ -237,7 +249,24 @@ function bindAccessClickGuard() {
   }, true);
 }
 
+/**
+ * Push registration in the iOS/Android app for any signed-in account (also while waiting for
+ * approval, so "your account was approved" can reach them). js/native/push.js decides whether push
+ * is enabled for this build (VITE_PUSH_ENABLED).
+ */
+function maybeInitPush(session) {
+  if (!isNative() || !session?.user?.id || !session?.accessToken) return;
+  if (String(import.meta.env.VITE_PUSH_ENABLED || '') !== 'true') return;
+  import('./native/push.js')
+    .then((m) => m.initPush({
+      userId: session.user.id,
+      sendToken: (body) => callWorkerApi('/api/push/register', body),
+    }))
+    .catch(() => {});
+}
+
 function applyAccessChrome(session) {
+  maybeInitPush(session);
   const admin = Boolean(session?.profile && isAdmin(session.profile, session.user));
   const approved = admin || hasApprovedAccess(session?.profile, session?.user);
   const waiting = isWaitingAccess(session?.profile, session?.user);
@@ -327,6 +356,9 @@ function ensureNavBackdrop() {
 
 export function initNav() {
   applyDocumentLang();
+  if (isNative()) {
+    import('./native/device-lang.js').then((m) => m.syncNativeLang()).catch(() => {});
+  }
   ensureBrandLogo();
   registerServiceWorker();
   scheduleReelsPrefetch();
@@ -464,10 +496,11 @@ function ensureInfoNavLinks() {
   links.className = 'nav-links nav-links-info';
   links.setAttribute('aria-label', t('nav.info'));
   const lang = readLang();
-  links.innerHTML = `${INFO_NAV.map((item) => {
+  links.innerHTML = `${INFO_NAV.filter((item) => !item.signedIn || !isAccessOpenPage()).map((item) => {
     const hrefFile = item.href.split('/').pop().toLowerCase();
     const active = Boolean(hrefFile && !item.href.startsWith('mailto:') && !item.href.startsWith('http') && file === hrefFile);
-    return navItemHtml(item.href, t(item.labelKey), active);
+    const href = item.legal ? legalHref(item.legal) : item.href;
+    return navItemHtml(href, t(item.labelKey), active || Boolean(item.legal && pageName() === `${item.legal}.html`));
   }).join('')}
     <li class="nav-lang">
       <button type="button" class="nav-lang-toggle" id="navLangToggle" aria-expanded="false" aria-controls="navLangMenu">${t('nav.language')}</button>

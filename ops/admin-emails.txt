@@ -1,0 +1,3 @@
+# Accounts that scripts/approve-owners.mjs makes active admins (is_admin + private/authority role superadmin).
+# Admins are approved too; listing them in approve-emails.txt as well is fine. One email per line, # = comment.
+ilay.zloof@gmail.com

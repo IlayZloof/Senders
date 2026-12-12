@@ -1,0 +1,186 @@
+# iOS TestFlight lane for the Senders Capacitor app (docs/native-apps.md, "iOS signing in CI").
+# Same design as Freestyle (fs-ios-signing, commit 5604069); only the bundle ids and the upload wait differ.
+#
+# Signing is MANUAL with one Apple Distribution certificate and READ-ONLY App Store profiles.
+# This lane can never create a certificate or a provisioning profile:
+#   1. The Apple Distribution certificate (.p12 with its private key, created once by a human) comes
+#      from IOS_DIST_CERT_P12_BASE64 / IOS_DIST_CERT_PASSWORD and is imported into a temporary
+#      keychain with a random password; the keychain and every temp file are deleted in `ensure`.
+#   2. The App Store provisioning profile for APP_ID is downloaded with get_provisioning_profile
+#      (sigh) readonly: true. If no valid one exists for that certificate the lane fails and a
+#      human must create it in the developer portal.
+#   3. Only the App target (Release) is switched to manual signing with that profile; SPM package
+#      targets are left alone. xcodebuild runs WITHOUT -allowProvisioningUpdates and without any
+#      App Store Connect auth flags, so Xcode cannot talk to Apple to create anything either.
+# Never add cert, get_certificates, match (non-readonly), register_devices or produce here;
+# .github/workflows/ios-release.yml has a guard step that fails the build if this file allows it.
+#
+# Build number = max(latest TestFlight + 1, GITHUB_RUN_NUMBER), so it always grows; upload to TestFlight
+# without waiting for Apple's processing (SKIP_WAITING=false waits up to 30 min).
+#
+# Run from ios/App (Gemfile + Gemfile.lock live there): `bundle exec fastlane beta`
+# Env (step-scoped secrets in CI):
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_CONTENT (base64 .p8)  App Store Connect API key (sigh, TestFlight)
+#   IOS_DIST_CERT_P12_BASE64, IOS_DIST_CERT_PASSWORD         Apple Distribution certificate + key (.p12)
+#   APP_IDENTIFIER                                           co.aviz.senders.dev | co.aviz.senders (prod App Store app id 6846501258)
+# The bundle id / display name themselves come from Config/Env.xcconfig (written by CI per branch).
+require "base64"
+require "securerandom"
+require "tmpdir"
+
+default_platform(:ios)
+
+TEAM_ID = "6JUBUYK73K"
+APP_ID  = ENV.fetch("APP_IDENTIFIER", "co.aviz.senders.dev")
+# Capacitor + SPM: a plain project (no CocoaPods workspace); packages resolve from CapApp-SPM.
+XCODEPROJ = File.expand_path("../App.xcodeproj", __dir__)
+SIGNING_IDENTITY = "Apple Distribution"
+
+platform :ios do
+  desc "Build, sign (manual, Apple Distribution, read-only App Store profile) and upload to TestFlight"
+  lane :beta do
+    # Defined before anything that can raise so `ensure` can always reference them.
+    keychain_path = nil
+    p12_path = nil
+    # Written by older versions of this lane; removed in `ensure` in case a runner still has one.
+    key_path = nil
+
+    key_id    = ENV.fetch("ASC_KEY_ID")
+    issuer_id = ENV.fetch("ASC_ISSUER_ID")
+    key_b64   = ENV.fetch("ASC_KEY_CONTENT").gsub(/\s+/, "")
+    p12_b64   = ENV.fetch("IOS_DIST_CERT_P12_BASE64").gsub(/\s+/, "")
+    p12_pass  = ENV.fetch("IOS_DIST_CERT_PASSWORD")
+
+    tmp_dir  = ENV["RUNNER_TEMP"].to_s.empty? ? Dir.tmpdir : ENV["RUNNER_TEMP"]
+    key_path = File.join(tmp_dir, "AuthKey_#{key_id}.p8")
+
+    # API key for sigh (read-only profile download) and TestFlight. key_content is enough:
+    # nothing needs the .p8 on disk any more.
+    api_key = app_store_connect_api_key(
+      key_id: key_id,
+      issuer_id: issuer_id,
+      key_content: key_b64,
+      is_key_content_base64: true,
+      in_house: false
+    )
+
+    # --- 1. Apple Distribution certificate into a temporary keychain -------------------------
+    keychain_password = SecureRandom.hex(32)
+    # Set before create_keychain so `ensure` removes it even if creation fails half-way.
+    keychain_path = File.join(tmp_dir, "senders-signing-#{SecureRandom.hex(4)}.keychain-db")
+    create_keychain(
+      path: keychain_path,
+      password: keychain_password,
+      default_keychain: true,
+      unlock: true,
+      timeout: 3600,
+      lock_when_sleeps: false,
+      add_to_search_list: true
+    )
+
+    p12_path = File.join(tmp_dir, "dist-#{SecureRandom.hex(4)}.p12")
+    File.open(p12_path, "wb", 0o600) { |f| f.write(Base64.decode64(p12_b64)) }
+    File.chmod(0o600, p12_path)
+    import_certificate(
+      certificate_path: p12_path,
+      certificate_password: p12_pass,
+      keychain_path: keychain_path,
+      keychain_password: keychain_password,
+      log_output: false
+    )
+    File.delete(p12_path) if File.exist?(p12_path)
+
+    # --- 2. App Store provisioning profile, read-only ------------------------------------------
+    begin
+      get_provisioning_profile(
+        api_key: api_key,
+        app_identifier: APP_ID,
+        team_id: TEAM_ID,
+        readonly: true,
+        provisioning_name: ENV["IOS_PROFILE_NAME"].to_s.empty? ? "#{APP_ID} AppStore" : ENV["IOS_PROFILE_NAME"],
+        skip_install: false,
+        output_path: tmp_dir
+      )
+    rescue StandardError => e
+      UI.user_error!(
+        "No valid App Store provisioning profile for #{APP_ID} (team #{TEAM_ID}) that contains the " \
+        "Apple Distribution certificate from IOS_DIST_CERT_P12_BASE64. CI never creates certificates or " \
+        "profiles: a human must create the App Store profile for #{APP_ID} with that certificate in the " \
+        "developer portal (docs/native-apps.md, \"iOS signing in CI\"). Details: #{e.message}"
+      )
+    end
+    profile_name = lane_context[SharedValues::SIGH_NAME]
+    profile_uuid = lane_context[SharedValues::SIGH_UUID]
+    UI.user_error!("sigh returned no profile name for #{APP_ID}") if profile_name.to_s.empty?
+    UI.message("Using App Store profile '#{profile_name}' (#{profile_uuid}) for #{APP_ID}")
+
+    # --- 3. Build number ------------------------------------------------------------------------
+    latest = latest_testflight_build_number(
+      api_key: api_key,
+      app_identifier: APP_ID,
+      initial_build_number: 0
+    )
+    build_number = [latest.to_i + 1, ENV["GITHUB_RUN_NUMBER"].to_i].max
+    UI.message("Using build number #{build_number} for #{APP_ID} (latest TestFlight: #{latest})")
+    increment_build_number(
+      xcodeproj: XCODEPROJ,
+      build_number: build_number
+    )
+
+    # --- 4. Manual signing on the App target only (this checkout only) ------------------------
+    # Target-level settings override the xcconfig (CODE_SIGN_STYLE Automatic) and the
+    # project-level CODE_SIGN_IDENTITY "iPhone Developer". SPM package targets are untouched.
+    update_code_signing_settings(
+      path: XCODEPROJ,
+      use_automatic_signing: false,
+      targets: ["App"],
+      build_configurations: ["Release"],
+      team_id: TEAM_ID,
+      code_sign_identity: SIGNING_IDENTITY,
+      profile_name: profile_name,
+      bundle_identifier: APP_ID
+    )
+
+    # --- 5. Archive + export, no provisioning updates, no App Store Connect auth -------------
+    build_app(
+      project: XCODEPROJ,
+      scheme: "App",
+      configuration: "Release",
+      export_method: "app-store",
+      export_team_id: TEAM_ID,
+      export_options: {
+        method: "app-store",
+        signingStyle: "manual",
+        teamID: TEAM_ID,
+        signingCertificate: SIGNING_IDENTITY,
+        provisioningProfiles: { APP_ID => profile_name }
+      },
+      # Fixed SPM checkout dir so CI can cache it (ios-release.yml); unset locally = Xcode's default.
+      cloned_source_packages_path: ENV["SPM_CLONED_SOURCE_PACKAGES"].to_s.empty? ? nil : ENV["SPM_CLONED_SOURCE_PACKAGES"],
+      output_directory: "build_output",
+      output_name: "App.ipa"
+    )
+
+    # Default: return right after the upload (skip_waiting_for_build_processing); TestFlight's Internal
+    # group gets the build once Apple has processed it. Set SKIP_WAITING=false to wait for processing.
+    skip_waiting = ENV.fetch("SKIP_WAITING", "true") != "false"
+    upload_options = {
+      api_key: api_key,
+      app_identifier: APP_ID,
+      skip_waiting_for_build_processing: skip_waiting,
+      distribute_external: false
+    }
+    upload_options[:wait_processing_timeout_duration] = 1800 unless skip_waiting
+    upload_to_testflight(upload_options)
+  ensure
+    if keychain_path
+      begin
+        delete_keychain(keychain_path: keychain_path)
+      rescue StandardError => e
+        UI.important("Could not delete the temporary keychain: #{e.message}")
+      end
+    end
+    File.delete(p12_path) if p12_path && File.exist?(p12_path)
+    File.delete(key_path) if key_path && File.exist?(key_path)
+  end
+end

@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 import { videoErrorKind, isWebmUrl, repairedWebmBytes } from './data-guards.js';
 
 /**
@@ -22,9 +23,9 @@ function ensureStyle() {
 }
 
 export const VF_MSG = {
-  tap: '▶ הקישו לניגון',
-  unsupported: 'המכשיר הזה לא מצליח לנגן את הסרטון הזה (פורמט או רזולוציה). נסו מדפדפן אחר או ממחשב.',
-  error: 'לא הצלחנו לטעון את הסרטון. בדקו את החיבור ונסו שוב.',
+  get tap() { return t('videoFallback.tap'); },
+  get unsupported() { return t('videoFallback.unsupported'); },
+  get error() { return t('videoFallback.error'); },
 };
 
 /** Fetch a WebM, strip AlphaMode if set, return an object URL — or null. */

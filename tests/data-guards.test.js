@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { t } from '../js/i18n.js';
 import {
   spotIdSet, hiddenSpotIdSet, isVisibleSpotRef, filterBySpotVisibility,
   liveDisplayName, liveSpotName, applyLiveNames, findSpotByRef,
@@ -6,7 +7,6 @@ import {
   RECORDER_MIME_PREFERENCE, VIDEO_ERR, MAX_VIDEO_BYTES,
   fitWithin, videoErrorKind, shouldReloadForVersion, clearWebmAlphaFlag,
   isUnshippedLocalVideo, isWebmUrl, repairedWebmBytes,
-  classifySignUpResult, isAlreadyRegisteredAuthError,
   isAuthCallbackUrl, isSoftKeyboardOpen, visualViewportBottomShift,
 } from '../js/data-guards.js';
 
@@ -45,7 +45,8 @@ describe('live data over stored copies (bug: old name on reel)', () => {
   it('falls back to stored copy when profile missing or generic', () => {
     expect(liveDisplayName(undefined, 'levperi654')).toBe('levperi654');
     expect(liveDisplayName({ display_name: 'משתמש' }, 'levperi654')).toBe('levperi654');
-    expect(liveDisplayName(null, '')).toBe('משתמש');
+    expect(liveDisplayName({ display_name: 'User' }, 'lev')).toBe('lev');
+    expect(liveDisplayName(null, '')).toBe(t('common.user'));
   });
   it('applyLiveNames maps by userId and keeps unknown users', () => {
     const out = applyLiveNames([{ userId: 'a', displayName: 'old' }, { userId: 'b', displayName: 'kept' }], { a: { display_name: 'new' } });
@@ -55,7 +56,7 @@ describe('live data over stored copies (bug: old name on reel)', () => {
     expect(liveSpotName(all, 'devora', 'שם ישן')).toBe('מפל דבורה');
     expect(liveSpotName(all, 'gone', 'שם שמור')).toBe('שם שמור');
     expect(liveSpotName(all, 'custom:מעיין', 'ספוט')).toBe('מעיין');
-    expect(liveSpotName([], '', '')).toBe('ספוט');
+    expect(liveSpotName([], '', '')).toBe(t('common.spot'));
   });
 });
 
@@ -67,9 +68,9 @@ describe('upload validation (bug class: unclear upload failures)', () => {
     expect(videoContentType(f('a.webm', 'video/webm;codecs=vp9'))).toBe('video/webm');
     expect(videoContentType(f('a.m4v', 'video/x-m4v'))).toBe('video/mp4');
   });
-  it('rejects unsupported types and oversize/empty files with Hebrew reasons', () => {
+  it('rejects unsupported types and oversize/empty files with localized reasons', () => {
     expect(validateVideoFile(f('a.avi', 'video/x-msvideo')).error).toBe(VIDEO_ERR.badType);
-    expect(validateVideoFile(f('a.mp4', 'video/mp4', MAX_VIDEO_BYTES + 1)).error).toMatch(/גדול מדי \(41MB\)/);
+    expect(validateVideoFile(f('a.mp4', 'video/mp4', MAX_VIDEO_BYTES + 1)).error).toBe(t('video.err.tooBig', { mb: 41 }));
     expect(validateVideoFile(f('a.mp4', 'video/mp4', 0)).error).toBe(VIDEO_ERR.empty);
     expect(validateVideoFile(null).ok).toBe(false);
     expect(validateVideoFile(f('a.mp4', 'video/mp4')).ok).toBe(true);
@@ -154,7 +155,7 @@ describe('unshipped seed videos (bug: iPhone showed format error for missing /vi
   it('detects relative and absolute /videos/ paths', () => {
     expect(isUnshippedLocalVideo('/videos/spots/eilat-katza-2.mov')).toBe(true);
     expect(isUnshippedLocalVideo('https://senders-dev.ilay-zloof.workers.dev/videos/spots/x.mp4')).toBe(true);
-    expect(isUnshippedLocalVideo('https://x.supabase.co/storage/v1/object/public/jump-videos/a.webm')).toBe(false);
+    expect(isUnshippedLocalVideo('https://senders-ops.ilay-zloof.workers.dev/media/videos/u1/a.webm')).toBe(false);
     expect(isUnshippedLocalVideo('/images/spots/eilat-katza-8.jpg')).toBe(false);
     expect(isUnshippedLocalVideo('')).toBe(false);
   });
@@ -163,12 +164,12 @@ describe('unshipped seed videos (bug: iPhone showed format error for missing /vi
       '/images/spots/eilat-katza-8.jpg',
       '/videos/spots/eilat-katza-2.mov',
       '/videos/spots/eilat-katza-bridge.mp4',
-      'https://rtaqgkaobhecupjzxdex.supabase.co/storage/v1/object/public/jump-videos/a.webm',
+      'https://senders-ops.ilay-zloof.workers.dev/media/videos/u1/a.webm',
     ];
     const kept = srcs.filter((s) => !isUnshippedLocalVideo(s));
     expect(kept).toEqual([
       '/images/spots/eilat-katza-8.jpg',
-      'https://rtaqgkaobhecupjzxdex.supabase.co/storage/v1/object/public/jump-videos/a.webm',
+      'https://senders-ops.ilay-zloof.workers.dev/media/videos/u1/a.webm',
     ]);
   });
   it('labels missing seed videos as load error, not unsupported codec', () => {
@@ -188,21 +189,6 @@ describe('WebM playback repair helpers', () => {
     expect([...out]).toEqual([0x1a, 0x45, 0x53, 0xc0, 0x81, 0x00, 0x00]);
     expect([...bad]).toEqual([0x1a, 0x45, 0x53, 0xc0, 0x81, 0x01, 0x00]); // original untouched
     expect(repairedWebmBytes(Uint8Array.from([0x53, 0xc0, 0x81, 0x00]))).toBeNull();
-  });
-});
-
-describe('email signup classification (bug: signup flipped to login / wrong-password)', () => {
-  it('classifySignUpResult: session, confirm-email, already-registered, empty', () => {
-    expect(classifySignUpResult({ session: { access_token: 'x' }, user: { identities: [{}] } })).toBe('session');
-    expect(classifySignUpResult({ session: null, user: { identities: [{ provider: 'email' }] } })).toBe('confirm_email');
-    expect(classifySignUpResult({ session: null, user: { identities: [] } })).toBe('already_registered');
-    expect(classifySignUpResult({ user: null, session: null })).toBe('empty');
-    expect(classifySignUpResult(null)).toBe('empty');
-  });
-  it('isAlreadyRegisteredAuthError maps codes and messages', () => {
-    expect(isAlreadyRegisteredAuthError({ code: 'user_already_exists' })).toBe(true);
-    expect(isAlreadyRegisteredAuthError({ message: 'User already registered' })).toBe(true);
-    expect(isAlreadyRegisteredAuthError({ message: 'Invalid login credentials' })).toBe(false);
   });
 });
 

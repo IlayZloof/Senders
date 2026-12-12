@@ -1,0 +1,6 @@
+/* Shown by iOS when the app first opens the camera (record a jump video or take a profile photo). */
+"NSCameraUsageDescription" = "Senders uses the camera so you can record a jump video or take a profile photo to share with the community.";
+/* Shown by iOS when the app first opens the photo library (pick a jump video, profile photo or spot photo). */
+"NSPhotoLibraryUsageDescription" = "Senders opens your photo library so you can choose a jump video, a profile photo or a spot photo to upload.";
+/* Shown by iOS when a video is recorded with sound from the camera. */
+"NSMicrophoneUsageDescription" = "Senders records sound with the jump videos you film in the app.";

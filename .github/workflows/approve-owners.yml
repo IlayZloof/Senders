@@ -1,0 +1,28 @@
+# Idempotent owner approval (scripts/approve-owners.mjs): only the users listed in ops/approve-emails.txt
+# and ops/admin-emails.txt; never creates documents. docs/native-apps.md "Owners and admins".
+# Runs on a push whose head commit message contains [approve-owners], or on dispatch.
+name: Approve owners
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+permissions:
+  contents: read
+jobs:
+  approve:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[approve-owners]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [prod, dev]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Approve owners (${{ matrix.env }})
+        env:
+          SA_JSON: ${{ matrix.env == 'dev' && secrets.FIREBASE_SERVICE_ACCOUNT_DEV || secrets.FIREBASE_SERVICE_ACCOUNT_PROD }}
+        run: node scripts/approve-owners.mjs --project ${{ matrix.env }}

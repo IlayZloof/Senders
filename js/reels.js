@@ -17,11 +17,13 @@ import {
   canManageJumpVideo,
   decorateReelsVideos,
   deleteJumpVideo,
+  deleteJumpVideoComment,
   getAllSpots,
   getJumpVideoComments,
   getJumpVideoById,
   getJumpVideos,
   getSession,
+  isAdmin,
   isCloudSignedIn,
   normalizeInstagramUrl,
   toggleJumpVideoLike,
@@ -29,6 +31,8 @@ import {
   updateJumpVideo,
 } from './store.js';
 import { mountClipEditor } from './clip-editor.js';
+import { confirmBlockUser, openReportDialog } from './moderation.js';
+import { publicUrl } from './native/platform.js';
 import { bindUploadSpotPicker, emptySpotMediaHtml, getSpotImage } from './spots-util.js';
 import { dateLocale, regionLabel, t } from './i18n.js';
 import { displaySpotDescription, displaySpotName, displaySpotWarnings, spotNameEquals } from './spot-locale.js';
@@ -70,7 +74,7 @@ function loginRedirect(extra = '') {
 }
 
 function reelShareUrl(videoId) {
-  return new URL(`reels.html?v=${encodeURIComponent(videoId)}`, window.location.origin).href;
+  return publicUrl(`/reels.html?v=${encodeURIComponent(videoId)}`);
 }
 
 function profileUrlForUser(userId) {
@@ -136,7 +140,7 @@ function commentAvatarHtml(comment) {
   if (src) {
     return `<img class="reels-cmt-avatar" src="${escapeHtml(src)}" alt="" onerror="this.onerror=null;this.src='${DEFAULT_AVATAR}'">`;
   }
-  const initial = String(comment?.displayName || 'מ').trim().charAt(0) || 'מ';
+  const initial = String(comment?.displayName || t('common.user')).trim().charAt(0) || '?';
   return `<span class="reels-cmt-avatar-fallback" aria-hidden="true">${escapeHtml(initial)}</span>`;
 }
 
@@ -265,6 +269,27 @@ export function initReels() {
   document.getElementById('reelMenuDelete')?.addEventListener('click', () => {
     openDeleteConfirm();
   });
+  document.getElementById('reelMenuReport')?.addEventListener('click', () => {
+    const video = state.videos.find((v) => v.id === state.menuVideoId);
+    closeReelOverlays();
+    if (!video) return;
+    openReportDialog({
+      targetType: 'video',
+      targetId: video.id,
+      targetUserId: video.userId || null,
+      context: { excerpt: video.caption || '', spot: video.spotName || '' },
+    });
+  });
+  document.getElementById('reelMenuBlock')?.addEventListener('click', async () => {
+    const video = state.videos.find((v) => v.id === state.menuVideoId);
+    closeReelOverlays();
+    if (!video?.userId) return;
+    if (await confirmBlockUser(video.userId, video.displayName)) {
+      state.videos = state.videos.filter((v) => v.userId !== video.userId);
+      renderFeed();
+      toast(t('block.done'));
+    }
+  });
   document.getElementById('reelDeleteCancel')?.addEventListener('click', () => {
     document.getElementById('reelDeleteOverlay').hidden = true;
   });
@@ -287,9 +312,33 @@ export function initReels() {
       window.location.href = loginRedirect(`reels.html?v=${encodeURIComponent(state.activeVideoId || '')}`);
     }
   });
-  document.getElementById('commentsList')?.addEventListener('click', (e) => {
+  document.getElementById('commentsList')?.addEventListener('click', async (e) => {
     const heart = e.target.closest('.reels-cmt-heart');
     if (heart) heart.classList.toggle('is-on');
+    const reportBtn = e.target.closest('[data-cmt-report]');
+    if (reportBtn) {
+      openReportDialog({
+        targetType: 'comment',
+        targetId: reportBtn.getAttribute('data-cmt-report'),
+        targetUserId: reportBtn.getAttribute('data-cmt-user') || null,
+        context: { video_id: state.activeVideoId || '', excerpt: reportBtn.getAttribute('data-cmt-text') || '' },
+      });
+      return;
+    }
+    const delBtn = e.target.closest('[data-cmt-delete]');
+    if (delBtn) {
+      delBtn.disabled = true;
+      try {
+        await deleteJumpVideoComment(delBtn.getAttribute('data-cmt-delete'));
+        const video = state.videos.find((v) => v.id === state.activeVideoId);
+        if (video && video.commentCount) video.commentCount -= 1;
+        toast(t('comment.deleted'));
+        await openComments(state.activeVideoId);
+      } catch {
+        delBtn.disabled = false;
+        toast(t('comment.deleteFail'));
+      }
+    }
   });
   bindCommentsSwipe();
   window.addEventListener('keydown', (e) => {
@@ -517,7 +566,7 @@ export function initReels() {
             ${ICON_SAVE}
           </button>
           ${
-            canManageJumpVideo(video, state.session)
+            canManageJumpVideo(video, state.session) || isCloudSignedIn(state.session)
               ? `<button type="button" class="reels-action reels-more" data-more="${escapeHtml(video.id)}" aria-label="${t('reels.more')}">${ICON_MORE}</button>`
               : ''
           }
@@ -822,8 +871,21 @@ export function initReels() {
 
   function openReelMenu(videoId) {
     const video = state.videos.find((v) => v.id === videoId);
-    if (!video || !canManageJumpVideo(video, state.session)) return;
+    if (!video) return;
+    const canManage = canManageJumpVideo(video, state.session);
+    const signedIn = isCloudSignedIn(state.session);
+    if (!canManage && !signedIn) return;
+    const mine = Boolean(video.userId && video.userId === state.session?.user?.id);
     state.menuVideoId = videoId;
+    // Edit/delete for the owner and admins; report/block for everyone else (guideline 1.2).
+    const show = (id, on) => {
+      const el = document.getElementById(id);
+      if (el) el.hidden = !on;
+    };
+    show('reelMenuEdit', canManage);
+    show('reelMenuDelete', canManage);
+    show('reelMenuReport', signedIn && !mine);
+    show('reelMenuBlock', signedIn && !mine && Boolean(video.userId));
     const overlay = document.getElementById('reelMenuOverlay');
     const del = document.getElementById('reelDeleteOverlay');
     if (del) del.hidden = true;
@@ -1107,6 +1169,22 @@ export function initReels() {
     return comments.map((c) => (c.userId === myId && !safePhotoSrc(c.avatarUrl) ? { ...c, avatarUrl: mine } : c));
   }
 
+  /** Own comment (or admin): delete. Someone else's: report (guideline 1.2). */
+  function commentModHtml(c) {
+    if (!isCloudSignedIn(state.session) || !c?.id) return '';
+    const myId = state.session?.user?.id;
+    const admin = isAdmin(state.session?.profile, state.session?.user);
+    const mine = Boolean(myId && c.userId === myId);
+    const parts = [];
+    if (mine || admin) {
+      parts.push(`<button type="button" class="reels-cmt-mod" data-cmt-delete="${escapeHtml(c.id)}">${escapeHtml(t('comment.delete'))}</button>`);
+    }
+    if (!mine) {
+      parts.push(`<button type="button" class="reels-cmt-mod" data-cmt-report="${escapeHtml(c.id)}" data-cmt-user="${escapeHtml(c.userId || '')}" data-cmt-text="${escapeHtml(String(c.text || '').slice(0, 200))}">${escapeHtml(t('report.action'))}</button>`);
+    }
+    return parts.join('');
+  }
+
   function renderComment(c) {
     return `
       <article class="reels-cmt">
@@ -1117,6 +1195,7 @@ export function initReels() {
             <time class="reels-cmt-time">${escapeHtml(formatRelativeHe(c.createdAt))}</time>
           </p>
           <p class="reels-cmt-text">${escapeHtml(c.text)}</p>
+          ${commentModHtml(c)}
         </div>
         <button type="button" class="reels-cmt-heart" aria-label="${t('reels.cmtLike')}">${ICON_CMT_HEART}</button>
       </article>

@@ -2,6 +2,7 @@
  * Parse Google Maps / Waze / Apple Maps / geo / raw lat,lng into coordinates.
  * Does not invent coords — returns null/error when none are present.
  */
+import { t } from './i18n.js';
 
 const ALLOWED_EXACT = new Set([
   'goo.gl',
@@ -281,9 +282,9 @@ export function parseMapLink(raw) {
 }
 
 export const MAP_LINK_ERRORS = {
-  empty: 'הדביקו קישור מגוגל מפות.',
-  invalid: 'הקישור לא תקין. נסו קישור שיתוף מגוגל מפות.',
-  no_coords: 'לא הצלחנו למצוא קואורדינטות בקישור. נסו קישור שיתוף אחר (Share / העתקת קישור).',
-  needs_expand: 'לא הצלחנו למצוא קואורדינטות בקישור. נסו קישור שיתוף אחר (Share / העתקת קישור).',
-  expand_failed: 'לא הצלחנו לפתוח את הקישור. נסו שוב או בחרו מיקום במפה.',
+  get empty() { return t('mapLink.err.empty'); },
+  get invalid() { return t('mapLink.err.invalid'); },
+  get no_coords() { return t('mapLink.err.noCoords'); },
+  get needs_expand() { return t('mapLink.err.noCoords'); },
+  get expand_failed() { return t('mapLink.err.expandFailed'); },
 };

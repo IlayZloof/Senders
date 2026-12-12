@@ -2,9 +2,15 @@
  * Pure, DOM-free guards shared by the data layer. Each one exists because of a
  * real bug class (see docs/LESSONS.md). Covered by tests/data-guards.test.js.
  */
+import { t } from './i18n.js';
 
 const GENERIC_NAMES = new Set(['', 'משתמש', 'user', 'User']);
-const GENERIC_SPOT_NAMES = new Set(['', 'ספוט', 'spot']);
+const GENERIC_SPOT_NAMES = new Set(['', 'ספוט', 'spot', 'Spot']);
+
+/** A placeholder display name ('משתמש' / 'User'), not one the person chose. */
+export function isGenericDisplayName(name) {
+  return GENERIC_NAMES.has(String(name ?? '').trim());
+}
 
 /** Ids (and aliases) of every spot in a list. */
 export function spotIdSet(spots) {
@@ -48,7 +54,7 @@ function clean(v) {
 }
 
 /** Live profile name first, then the copy stored on the row, then a fallback. */
-export function liveDisplayName(profile, stored, fallback = 'משתמש') {
+export function liveDisplayName(profile, stored, fallback = t('common.user')) {
   const live = clean(profile?.display_name ?? profile?.displayName);
   if (live && !GENERIC_NAMES.has(live)) return live;
   const copy = clean(stored);
@@ -66,7 +72,7 @@ export function findSpotByRef(spots, spotId) {
   );
 }
 
-export function liveSpotName(spots, spotId, stored, fallback = 'ספוט') {
+export function liveSpotName(spots, spotId, stored, fallback = t('common.spot')) {
   const live = clean(findSpotByRef(spots, spotId)?.name);
   if (live) return live;
   const copy = clean(stored);
@@ -99,14 +105,14 @@ const MIME_ALIASES = {
 };
 
 export const VIDEO_ERR = {
-  tooBig: (mb) => `הסרטון גדול מדי (${mb}MB). אפשר להעלות עד 40MB — קצרו אותו בעורך או צלמו באיכות נמוכה יותר ונסו שוב.`,
-  badType: 'סוג הקובץ לא נתמך. אפשר להעלות MP4, MOV (כולל HEVC מאייפון), WebM או 3GP.',
-  empty: 'הקובץ ריק או פגום. בחרו סרטון אחר.',
-  network: 'החיבור לאינטרנט נקטע בזמן ההעלאה. בדקו את החיבור ונסו שוב.',
-  forbidden: 'אין הרשאה להעלות — ייתכן שהחשבון עדיין ממתין לאישור, או שצריך להתחבר מחדש.',
-  auth: 'פג תוקף ההתחברות. התחברו מחדש ונסו שוב.',
-  server: 'השרת לא הצליח לשמור את הסרטון כרגע. נסו שוב בעוד דקה.',
-  generic: 'העלאת הסרטון נכשלה',
+  tooBig: (mb) => t('video.err.tooBig', { mb }),
+  get badType() { return t('video.err.badType'); },
+  get empty() { return t('video.err.empty'); },
+  get network() { return t('video.err.network'); },
+  get forbidden() { return t('video.err.forbidden'); },
+  get auth() { return t('video.err.auth'); },
+  get server() { return t('video.err.server'); },
+  get generic() { return t('video.err.generic'); },
 };
 
 /** Base MIME the storage bucket accepts, or '' when not allowed. */
@@ -123,7 +129,7 @@ export function videoContentType(file) {
 
 /** Client-side check before any byte is uploaded. */
 export function validateVideoFile(file, maxBytes = MAX_VIDEO_BYTES) {
-  if (!file) return { ok: false, error: 'נא לבחור סרטון' };
+  if (!file) return { ok: false, error: t('video.err.choose') };
   const type = videoContentType(file);
   if (!type) return { ok: false, error: VIDEO_ERR.badType };
   if (!file.size) return { ok: false, error: VIDEO_ERR.empty };
@@ -133,7 +139,7 @@ export function validateVideoFile(file, maxBytes = MAX_VIDEO_BYTES) {
   return { ok: true, type };
 }
 
-/** Map any storage/XHR/Supabase upload error to a clear Hebrew reason. */
+/** Map any storage/XHR/Worker upload error to a clear Hebrew reason. */
 export function uploadErrorMessage(err, size = 0) {
   const status = Number(err?.status ?? err?.statusCode ?? 0);
   const raw = `${err?.message || ''} ${err?.error || ''} ${err?.responseText || ''}`.toLowerCase();
@@ -263,48 +269,8 @@ export const RECORDER_MIME_PREFERENCE = [
 ];
 
 /**
- * Auth signup result classification (email confirm + anti-enumeration).
- * Supabase with Confirm email ON returns session=null for a real new user.
- * For an email that already exists it often returns a user with identities=[]
- * and no error (anti-enumeration) — that must NOT be treated as "check your
- * inbox", or the UI flips to login and a later sign-in shows wrong-password.
- */
-export function isAlreadyRegisteredAuthError(err) {
-  const code = String(err?.code || err?.error_code || '').toLowerCase();
-  const msg = String(err?.message || err?.msg || err?.error_description || '').toLowerCase();
-  if (
-    code === 'user_already_exists' ||
-    code === 'email_exists' ||
-    code === 'user_already_registered'
-  ) {
-    return true;
-  }
-  return (
-    msg.includes('user already registered') ||
-    msg.includes('already been registered') ||
-    msg.includes('email address already') ||
-    msg.includes('email already registered') ||
-    msg.includes('user_already_exists') ||
-    msg.includes('email_exists')
-  );
-}
-
-/**
- * @param {{ user?: { identities?: unknown[] } | null, session?: unknown } | null | undefined} data
- * @returns {'session' | 'confirm_email' | 'already_registered' | 'empty'}
- */
-export function classifySignUpResult(data) {
-  if (!data || typeof data !== 'object') return 'empty';
-  if (data.session) return 'session';
-  const identities = data.user?.identities;
-  if (Array.isArray(identities) && identities.length === 0) return 'already_registered';
-  if (data.user) return 'confirm_email';
-  return 'empty';
-}
-
-/**
- * True when the URL is an OAuth / magic-link / recovery return that Supabase
- * still needs to exchange (PKCE `code` or implicit `access_token` hash).
+ * True when the URL is an OAuth / magic-link / recovery return that the auth
+ * provider still needs to exchange (PKCE `code` or implicit `access_token` hash).
  * While this is true the login form must not flash — show a resolving state.
  */
 export function isAuthCallbackUrl(search = '', hash = '') {
@@ -336,3 +302,61 @@ export function visualViewportBottomShift(innerHeight, vvHeight, vvOffsetTop) {
   return gap > 0 ? gap : 0;
 }
 
+
+
+/**
+ * Drop items written by users the viewer blocked (user_blocks, migration 025). `blocked` is a Set
+ * of user ids; items without a user id are kept.
+ */
+export function withoutBlockedUsers(items, blocked, key = 'userId') {
+  if (!blocked || !blocked.size) return items || [];
+  return (items || []).filter((item) => {
+    const id = item?.[key] ?? item?.user_id;
+    return !id || !blocked.has(String(id));
+  });
+}
+
+export const REPORT_TARGET_TYPES = ['spot', 'video', 'comment', 'user', 'post'];
+export const REPORT_REASONS = ['spam', 'harassment', 'hate', 'sexual', 'violence', 'dangerous', 'false_info', 'other'];
+
+/** Validated report row for the reports table, or throws. */
+export function buildReportRow({ targetType, targetId, targetUserId = null, reason, details = '', context = {} } = {}) {
+  if (!REPORT_TARGET_TYPES.includes(targetType)) throw new Error('bad_target_type');
+  const id = String(targetId ?? '').trim();
+  if (!id || id.length > 200) throw new Error('bad_target_id');
+  if (!REPORT_REASONS.includes(reason)) throw new Error('bad_reason');
+  const text = String(details || '').trim().slice(0, 1000);
+  const ctx = {};
+  for (const [k, v] of Object.entries(context || {})) {
+    if (v == null || v === '') continue;
+    ctx[k] = String(v).slice(0, 300);
+  }
+  return {
+    target_type: targetType,
+    target_id: id,
+    target_user_id: targetUserId || null,
+    reason,
+    details: text || null,
+    context: ctx,
+  };
+}
+
+/** Page where a moderator can see a reported item (admin moderation queue). */
+export function reportTargetUrl(report) {
+  const id = encodeURIComponent(report.target_id || '');
+  const ctx = report.context || {};
+  switch (report.target_type) {
+    case 'spot':
+      return `spot.html?id=${id}`;
+    case 'video':
+      return `reels.html?v=${id}`;
+    case 'comment':
+      return ctx.video_id ? `reels.html?v=${encodeURIComponent(ctx.video_id)}` : '';
+    case 'user':
+      return `profile.html?user=${id}`;
+    case 'post':
+      return ctx.spot_id ? `spot.html?id=${encodeURIComponent(ctx.spot_id)}` : 'community.html';
+    default:
+      return '';
+  }
+}

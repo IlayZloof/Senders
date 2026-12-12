@@ -1,0 +1,90 @@
+apply plugin: 'com.android.application'
+
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+
+// Environment variants (CI: .github/workflows/android-release.yml; docs/native-apps.md):
+//   prod  -PAPP_ID=co.aviz.senders     -PAPP_LABEL='Senders'
+//   dev   -PAPP_ID=co.aviz.senders.dev -PAPP_LABEL='Senders Dev'
+// plus -PVERSION_CODE (scripts/android-version.mjs) and -PVERSION_NAME. The namespace / Java
+// package stays co.aviz.senders for both. Which site / Firebase project the app talks to comes from
+// the web bundle (config/<env>.env -> native-web/), not from Gradle.
+def appId = findProperty('APP_ID') ?: 'co.aviz.senders.dev'
+def appLabel = findProperty('APP_LABEL') ?: 'Senders Dev'
+def appVersionCode = (findProperty('VERSION_CODE') ?: '1010') as Integer
+def appVersionName = findProperty('VERSION_NAME') ?: '1.0.0'
+// Upload key from the environment (GitHub secrets); without it the release build stays unsigned.
+def keystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
+
+android {
+    namespace = "co.aviz.senders"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId appId
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode appVersionCode
+        versionName appVersionName
+        resValue 'string', 'app_name', appLabel
+        resValue 'string', 'title_activity_main', appLabel
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        if (keystorePath) {
+            upload {
+                storeFile file(keystorePath)
+                storePassword System.getenv('ANDROID_STORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+    buildFeatures {
+        resValues = true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+    buildTypes {
+        release {
+            // Signed with the upload key when ANDROID_KEYSTORE_PATH is set (CI), else unsigned.
+            signingConfig keystorePath ? signingConfigs.upload : null
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    // Push (docs/native-apps.md "Push"): google-services.json is not committed; CI writes it from the
+    // GOOGLE_SERVICES_JSON_DEV/_PROD secret. Without it the app builds and push stays off.
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

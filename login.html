@@ -26,9 +26,13 @@
       }
       var theme = resolved();
       var root = document.documentElement;
-      var lang = 'he';
+      // Language (js/i18n.js readLang): saved choice > device language > English.
+      var lang = 'en';
       try {
-        lang = localStorage.getItem('senders-lang') === 'en' ? 'en' : 'he';
+        var savedLang = localStorage.getItem('senders-lang');
+        var devLang = localStorage.getItem('senders-device-lang')
+          || (navigator.languages && navigator.languages[0]) || navigator.language || '';
+        lang = savedLang === 'en' || savedLang === 'he' ? savedLang : (/^(he|iw)([-_]|$)/i.test(devLang) ? 'he' : 'en');
       } catch (e2) {}
       root.setAttribute('lang', lang);
       root.setAttribute('dir', lang === 'en' ? 'ltr' : 'rtl');
@@ -52,7 +56,7 @@
   <title data-i18n="meta.title.login">התחברות — Senders</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="preconnect" href="%VITE_SUPABASE_URL%" crossorigin />
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
   <!-- Fonts must never block first paint (a stalled fonts request = white screen on iPhone). -->
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@500;600;700&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@500;600;700&display=swap" /></noscript>
@@ -125,13 +129,18 @@
 
           <div id="authResolving" class="auth-resolving" hidden role="status" aria-live="polite">
             <div class="auth-resolving-spinner" aria-hidden="true"></div>
-            <p id="authResolvingLabel">מתחבר…</p>
+            <p id="authResolvingLabel" data-i18n="login.resolving">מתחבר…</p>
           </div>
 
           <div id="authMain">
             <button type="button" class="btn btn-google btn-full" id="googleBtn" hidden>
               <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>
               <span data-i18n="login.google">המשך עם Google</span>
+            </button>
+
+            <button type="button" class="btn btn-apple btn-full" id="appleBtn" hidden>
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M16.37 12.77c-.02-2.2 1.8-3.26 1.88-3.31-1.03-1.5-2.62-1.7-3.18-1.73-1.35-.14-2.64.8-3.33.8-.69 0-1.74-.78-2.87-.76-1.47.02-2.83.86-3.59 2.18-1.53 2.66-.39 6.6 1.1 8.75.73 1.05 1.6 2.24 2.73 2.2 1.1-.05 1.51-.71 2.84-.71 1.32 0 1.7.71 2.86.69 1.18-.02 1.93-1.07 2.65-2.13.84-1.22 1.18-2.4 1.2-2.46-.03-.01-2.3-.88-2.32-3.5zM14.2 6.3c.6-.73 1.01-1.75.9-2.76-.87.04-1.92.58-2.54 1.31-.56.65-1.05 1.68-.92 2.68.97.07 1.96-.49 2.56-1.23z"/></svg>
+              <span data-i18n="login.apple">התחברות עם Apple</span>
             </button>
 
             <div class="auth-divider" id="authDivider" hidden><span data-i18n="login.or">או</span></div>
@@ -157,7 +166,7 @@
                 </div>
                 <a href="#forgot" class="auth-forgot-link" id="forgotLink" data-i18n="login.forgot">שכחתי סיסמה?</a>
               </div>
-              <button type="submit" class="btn btn-primary btn-full" id="submitBtn">התחברות</button>
+              <button type="submit" class="btn btn-primary btn-full" id="submitBtn" data-i18n="login.tab.login">התחברות</button>
             </form>
           </div>
 
@@ -225,14 +234,18 @@
       signUp,
       getSession,
       signInWithGoogle,
+      signInWithApple,
+      googleSignInAvailable,
+      appleSignInAvailable,
       consumeAuthRedirect,
       rememberAuthRedirect,
       isWaitingAccess,
-      isSupabaseMode,
+      isCloudMode,
+      onAuthChange,
+      completeRedirectSignIn,
       requestPasswordReset,
       updatePassword,
       resetLocalPassword,
-      supabase,
     } from './js/store.js';
     import { isAuthCallbackUrl } from './js/data-guards.js';
 
@@ -248,7 +261,7 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'password-toggle';
-        btn.setAttribute('aria-label', 'הצג סיסמה');
+        btn.setAttribute('aria-label', t('login.showPass'));
         btn.setAttribute('aria-pressed', 'false');
         btn.innerHTML = eye + eyeOff;
         wrap.appendChild(btn);
@@ -264,10 +277,36 @@
 
     initPasswordToggles();
 
+    // Firebase Auth error codes (auth/...) -> UI text (i18n).
+    const FIREBASE_AUTH_ERRORS = () => ({
+      'auth/invalid-credential': t('login.err.invalidCreds'),
+      'auth/invalid-login-credentials': t('login.err.invalidCreds'),
+      'auth/wrong-password': t('login.err.invalidCreds'),
+      'auth/user-not-found': t('login.err.invalidCreds'),
+      'auth/email-already-in-use': t('login.err.emailInUse'),
+      'auth/account-exists-with-different-credential': t('login.err.otherCredential'),
+      'auth/weak-password': t('login.err.weakPassword'),
+      'auth/password-does-not-meet-requirements': t('login.err.weakPassword'),
+      'auth/invalid-email': t('login.err.invalidEmail'),
+      'auth/missing-password': t('login.err.missingPassword'),
+      'auth/too-many-requests': t('login.err.tooMany'),
+      'auth/network-request-failed': t('login.err.network'),
+      'auth/user-disabled': t('login.err.disabled'),
+      'auth/operation-not-allowed': t('login.err.opNotAllowed'),
+      'auth/expired-action-code': t('login.err.resetExpired'),
+      'auth/invalid-action-code': t('login.err.resetExpired'),
+      'auth/popup-blocked': t('login.err.popupBlocked'),
+      'auth/unauthorized-domain': t('login.err.unauthorizedDomain'),
+      'auth/requires-recent-login': t('login.err.recentLogin'),
+    });
+
     function formatAuthError(err) {
       const raw = err?.message || err?.error_description || '';
       const msg = raw.toLowerCase();
       const name = String(err?.name || '');
+      const fbCode = String(err?.code || '');
+      const known = FIREBASE_AUTH_ERRORS()[fbCode];
+      if (known) return known;
       if (
         name === 'AuthRetryableFetchError' ||
         (name === 'TypeError' && (msg.includes('fetch') || msg.includes('network'))) ||
@@ -278,10 +317,10 @@
         msg.includes('err_name_not_resolved') ||
         msg.includes('err_internet_disconnected')
       ) {
-        return 'לא מצליחים להתחבר לשרת. נסו שוב או השתמשו במצב מקומי';
+        return t('login.err.network');
       }
       if (msg.includes('email logins are disabled')) {
-        return 'התחברות באימייל וסיסמה כבויה ב-Supabase. השתמשו ב-Google, או הפעילו Email ב-Dashboard → Authentication → Providers.';
+        return t('login.err.emailLoginOff');
       }
       if (
         msg.includes('user already registered') ||
@@ -293,34 +332,34 @@
         String(err?.code || '').toLowerCase() === 'user_already_exists' ||
         String(err?.code || '').toLowerCase() === 'email_exists'
       ) {
-        return 'כתובת האימייל כבר רשומה. התחברו או אפסו סיסמה.';
+        return t('login.err.emailInUse');
       }
       if (msg.includes('invalid login credentials')) {
-        return 'אימייל או סיסמה שגויים';
+        return t('login.err.invalidCreds');
       }
       if (msg.includes('email not confirmed')) {
-        return 'נא לאמת את כתובת האימייל לפני ההתחברות';
+        return t('login.err.emailNotConfirmed');
       }
       if (msg.includes('user not found') || msg.includes('user_not_found')) {
-        return 'אם האימייל קיים, נשלח קישור לאיפוס';
+        return t('login.err.resetMaybeSent');
       }
       if (msg.includes('rate limit') || msg.includes('too many requests') || msg.includes('over_email_send_rate_limit')) {
-        return 'נשלחו יותר מדי בקשות. נסו שוב בעוד כמה דקות';
+        return t('login.err.tooMany');
       }
       if (msg.includes('same password') || msg.includes('should be different') || msg.includes('same_password')) {
-        return 'הסיסמה החדשה חייבת להיות שונה מהקודמת';
+        return t('login.err.samePassword');
       }
       if (msg.includes('password should be') || msg.includes('weak password') || msg.includes('password is known')) {
-        return 'הסיסמה חלשה מדי. בחרו סיסמה ארוכה יותר';
+        return t('login.err.weakPassword');
       }
       if (msg.includes('expired') || msg.includes('invalid token') || msg.includes('otp_expired') || msg.includes('email link is invalid')) {
-        return 'קישור האיפוס פג או אינו תקין. בקשו קישור חדש';
+        return t('login.err.resetExpired');
       }
       if (msg.includes('auth session missing') || msg.includes('session missing')) {
-        return 'אין סשן פעיל לאיפוס. בקשו קישור חדש לאימייל';
+        return t('login.err.noRecoverySession');
       }
       if (msg.includes('for security purposes')) {
-        return 'מסיבות אבטחה אפשר לבקש קישור חדש רק אחרי כמה שניות';
+        return t('login.err.securityWait');
       }
       if (
         msg.includes('unsupported provider') ||
@@ -328,13 +367,13 @@
         msg.includes('validation_failed') ||
         msg.includes('provider not enabled')
       ) {
-        return 'התחברות עם Google עדיין לא פעילה ב-Supabase. אחרי שמפעילים את Google ב-Providers זה יעבוד.';
+        return t('login.err.googleOff');
       }
       if (msg.includes('unable to validate email') || msg.includes('invalid email')) {
-        return 'כתובת האימייל אינה תקינה';
+        return t('login.err.invalidEmail');
       }
       if (/[\u0590-\u05FF]/.test(raw)) return raw;
-      return raw || 'שגיאה, נסו שוב';
+      return raw || t('login.err.generic');
     }
 
     function getAuthUrlParams() {
@@ -351,9 +390,11 @@
     const queryRedirect = params.get('redirect') || params.get('next') || '';
     if (queryRedirect) rememberAuthRedirect(queryRedirect);
     let mode = params.get('mode') === 'signup' ? 'signup' : 'login';
-    const supabaseOn = isSupabaseMode();
+    const cloudOn = isCloudMode();
     const urlAuth = getAuthUrlParams();
-    let view = urlAuth.type === 'recovery' ? 'recovery' : 'auth';
+    // Firebase password-reset email (custom action URL = this page): ?mode=resetPassword&oobCode=...
+    const resetCode = params.get('mode') === 'resetPassword' ? String(params.get('oobCode') || '') : '';
+    let view = resetCode || urlAuth.type === 'recovery' ? 'recovery' : 'auth';
 
     const tabs = document.querySelectorAll('.auth-tab');
     const nameGroup = document.getElementById('nameGroup');
@@ -404,6 +445,8 @@
       document.title = m === 'signup' ? t('meta.title.signup') : t('meta.title.login');
       const googleLabel = document.querySelector('#googleBtn [data-i18n="login.google"]');
       if (googleLabel) googleLabel.textContent = m === 'signup' ? t('login.googleSignup') : t('login.google');
+      const appleLabel = document.querySelector('#appleBtn [data-i18n="login.apple"]');
+      if (appleLabel) appleLabel.textContent = m === 'signup' ? t('login.appleSignup') : t('login.apple');
       formError.hidden = true;
       formInfo.hidden = true;
       if (syncUrl) {
@@ -419,7 +462,7 @@
       showView('forgot');
       const forgotEmail = document.querySelector('#forgotForm [name="email"]');
       if (forgotEmail) forgotEmail.value = email;
-      if (supabaseOn) {
+      if (cloudOn) {
         localResetFields.hidden = true;
         forgotDesc.textContent = t('login.forgotCloud');
         forgotSubmitBtn.textContent = t('login.sendReset');
@@ -434,14 +477,15 @@
       }
     }
 
-    if (supabaseOn) {
-      document.getElementById('googleBtn').hidden = false;
-      document.getElementById('authDivider').hidden = false;
-      supabase.auth.onAuthStateChange((event) => {
-        if (event === 'PASSWORD_RECOVERY') {
-          setAuthResolving(false);
-          showView('recovery');
-        }
+    if (cloudOn) {
+      // Website: Google always (OAuth redirect). iOS/Android app: native Google only once its client
+      // ids are configured; Sign in with Apple in the iOS app (docs/native-apps.md "Sign-in").
+      const showApple = appleSignInAvailable();
+      document.getElementById('appleBtn').hidden = !showApple;
+      if (showApple) document.getElementById('authDivider').hidden = false;
+      googleSignInAvailable().then((showGoogle) => {
+        document.getElementById('googleBtn').hidden = !showGoogle;
+        if (showGoogle) document.getElementById('authDivider').hidden = false;
       });
     }
 
@@ -458,7 +502,7 @@
     const authResolvingLabel = document.getElementById('authResolvingLabel');
     let authResolved = false;
 
-    function setAuthResolving(on, label = 'מתחבר…') {
+    function setAuthResolving(on, label = t('login.resolving')) {
       if (authResolvingLabel && label) authResolvingLabel.textContent = label;
       if (authResolving) authResolving.hidden = !on;
       authCard?.classList.toggle('is-resolving', Boolean(on));
@@ -473,7 +517,7 @@
     function goAfterAuth() {
       if (authResolved) return;
       authResolved = true;
-      setAuthResolving(true, 'מתחבר…');
+      setAuthResolving(true, t('login.resolving'));
       getSession().then((session) => {
         if (isWaitingAccess(session?.profile, session?.user)) {
           window.location.replace('waiting.html');
@@ -510,24 +554,25 @@
       });
     }
 
-    if (supabaseOn) {
+    if (cloudOn) {
       try {
-        supabase.auth.onAuthStateChange((event, session) => {
-          if (view === 'recovery' || event === 'PASSWORD_RECOVERY') return;
-          if (!session?.user) return;
-          if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') {
-            if (hasAuthCallback || authCard?.classList.contains('is-resolving')) {
-              goAfterAuth();
-            }
-          }
+        onAuthChange((user) => {
+          if (view === 'recovery' || !user) return;
+          if (hasAuthCallback || authCard?.classList.contains('is-resolving')) goAfterAuth();
         });
       } catch {
         /* ignore */
       }
+      // Website: finish a signInWithRedirect (popup blocked) that came back to this page.
+      if (view !== 'recovery') {
+        completeRedirectSignIn().then((done) => {
+          if (done) goAfterAuth();
+        });
+      }
     }
 
-    if (hasAuthCallback && supabaseOn && view !== 'recovery') {
-      setAuthResolving(true, 'מתחבר…');
+    if (hasAuthCallback && cloudOn && view !== 'recovery') {
+      setAuthResolving(true, t('login.resolving'));
       waitForSession().then((s) => {
         if (s?.user) {
           goAfterAuth();
@@ -536,7 +581,7 @@
         // Exchange failed or timed out — show the form once, never loop.
         setAuthResolving(false);
         showView('auth');
-        showMessage(formError, 'ההתחברות לא הושלמה. נסו שוב עם Google.');
+        showMessage(formError, t('login.err.googleIncomplete'));
       });
     } else {
       getSession().then((s) => {
@@ -561,17 +606,35 @@
       setMode('login');
     });
 
-    document.getElementById('googleBtn')?.addEventListener('click', async () => {
+    function nativeAuthError(err) {
+      const code = String(err?.code || '');
+      if (code === 'native_cancelled') return t('login.nativeCancelled');
+      if (code.startsWith('native_')) return t('login.nativeFailed');
+      return formatAuthError(err);
+    }
+
+    async function socialSignIn(fn, label) {
       formError.hidden = true;
-      setAuthResolving(true, 'מעבירים ל-Google…');
+      setAuthResolving(true, label);
       try {
-        await signInWithGoogle(queryRedirect || 'index.html');
-        // Browser navigates away; if it does not, fall back below.
+        const result = await fn(queryRedirect || 'index.html');
+        // Website popup / app: the session exists now; new accounts go to waiting.html like every
+        // other sign-in (goAfterAuth). Website redirect fallback: the browser navigates away.
+        if (result?.native || result?.signedIn) goAfterAuth();
       } catch (err) {
         setAuthResolving(false);
         showView('auth');
-        showMessage(formError, formatAuthError(err));
+        const cancelled = String(err?.code || '') === 'native_cancelled';
+        showMessage(cancelled ? formInfo : formError, nativeAuthError(err));
       }
+    }
+
+    document.getElementById('googleBtn')?.addEventListener('click', () => {
+      socialSignIn(signInWithGoogle, t('login.toGoogle'));
+    });
+
+    document.getElementById('appleBtn')?.addEventListener('click', () => {
+      socialSignIn(signInWithApple, t('login.toApple'));
     });
 
     document.getElementById('authForm').addEventListener('submit', async (e) => {
@@ -613,15 +676,15 @@
       const email = String(fd.get('email') || '').trim();
       forgotSubmitBtn.disabled = true;
       try {
-        if (supabaseOn) {
+        if (cloudOn) {
           await requestPasswordReset(email);
-          showMessage(formInfo, 'אם האימייל קיים במערכת, שלחנו קישור לאיפוס סיסמה. בדקו את תיבת הדואר.');
+          showMessage(formInfo, t('login.resetSent'));
         } else {
           const password = String(fd.get('newPassword') || '');
           const confirm = String(fd.get('confirmPassword') || '');
-          if (password !== confirm) throw new Error('הסיסמאות אינן תואמות');
+          if (password !== confirm) throw new Error(t('login.err.passMismatch'));
           await resetLocalPassword(email, password);
-          showMessage(formInfo, 'אם האימייל קיים, הסיסמה עודכנה');
+          showMessage(formInfo, t('login.localPassUpdated'));
         }
       } catch (err) {
         showMessage(formError, formatAuthError(err));
@@ -636,10 +699,17 @@
       const password = String(fd.get('newPassword') || '');
       const confirm = String(fd.get('confirmPassword') || '');
       try {
-        if (password !== confirm) throw new Error('הסיסמאות אינן תואמות');
-        await updatePassword(password);
-        showMessage(formInfo, 'הסיסמה עודכנה. מעבירים אתכם…');
-        window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+        if (password !== confirm) throw new Error(t('login.err.passMismatch'));
+        await updatePassword(password, resetCode);
+        window.history.replaceState({}, document.title, window.location.pathname);
+        if (resetCode) {
+          // Firebase does not sign in after a reset: back to the login form with a note.
+          showView('auth');
+          setMode('login');
+          showMessage(formInfo, t('login.passUpdatedLogin'));
+          return;
+        }
+        showMessage(formInfo, t('login.passUpdatedRedirect'));
         goAfterAuth();
       } catch (err) {
         showMessage(formError, formatAuthError(err));
@@ -650,18 +720,19 @@
   <script>
     /* Boot failsafe: if the app has not finished starting after 6s (script
        blocked, network stall, unexpected error), show a reload option instead
-       of an empty screen. Access control is unchanged (gate stays; RLS rules). */
+       of an empty screen. Access control is unchanged (gate stays; Firestore rules). */
     (function () {
       setTimeout(function () {
         if (window.__sendersBooted || document.getElementById('bootFailsafe')) return;
         var box = document.createElement('div');
         box.id = 'bootFailsafe';
         box.setAttribute('role', 'alert');
-        box.dir = 'rtl';
+        var he = document.documentElement.getAttribute('lang') === 'he';
+        box.dir = he ? 'rtl' : 'ltr';
         box.style.cssText = 'position:fixed;inset:auto 12px 24px 12px;z-index:2147483647;padding:16px;border-radius:14px;background:#171f28;color:#e8eef3;font:15px/1.5 system-ui,-apple-system,sans-serif;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.45);border:1px solid rgba(232,238,243,.15)';
-        box.innerHTML = '<p style="margin:0 0 12px">הטעינה לוקחת יותר מדי זמן.</p>'
-          + '<button type="button" style="font:inherit;padding:8px 18px;border:0;border-radius:999px;background:#c4a35a;color:#14110b;font-weight:600">טעינה מחדש</button>'
-          + ' <a href="/login.html" style="color:#c4a35a;margin-inline-start:12px">להתחברות</a>';
+        box.innerHTML = '<p style="margin:0 0 12px">' + (he ? 'הטעינה לוקחת יותר מדי זמן.' : 'Loading is taking too long.') + '</p>'
+          + '<button type="button" style="font:inherit;padding:8px 18px;border:0;border-radius:999px;background:#c4a35a;color:#14110b;font-weight:600">' + (he ? 'טעינה מחדש' : 'Reload') + '</button>'
+          + ' <a href="/login.html" style="color:#c4a35a;margin-inline-start:12px">' + (he ? 'להתחברות' : 'Sign in') + '</a>';
         box.querySelector('button').onclick = function () { location.reload(); };
         (document.body || document.documentElement).appendChild(box);
       }, 6000);

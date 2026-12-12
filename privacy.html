@@ -26,9 +26,13 @@
       }
       var theme = resolved();
       var root = document.documentElement;
-      var lang = 'he';
+      // Language (js/i18n.js readLang): saved choice > device language > English.
+      var lang = 'en';
       try {
-        lang = localStorage.getItem('senders-lang') === 'en' ? 'en' : 'he';
+        var savedLang = localStorage.getItem('senders-lang');
+        var devLang = localStorage.getItem('senders-device-lang')
+          || (navigator.languages && navigator.languages[0]) || navigator.language || '';
+        lang = savedLang === 'en' || savedLang === 'he' ? savedLang : (/^(he|iw)([-_]|$)/i.test(devLang) ? 'he' : 'en');
       } catch (e2) {}
       root.setAttribute('lang', lang);
       root.setAttribute('dir', lang === 'en' ? 'ltr' : 'rtl');
@@ -48,10 +52,10 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
   <meta name="robots" content="noindex, nofollow, noarchive" />
-  <title data-i18n="meta.title.privacy">פרטיות — Senders</title>
+  <title>מדיניות פרטיות — Senders</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="preconnect" href="%VITE_SUPABASE_URL%" crossorigin />
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
   <!-- Fonts must never block first paint (a stalled fonts request = white screen on iPhone). -->
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@500;600;700&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@500;600;700&display=swap" /></noscript>
@@ -82,44 +86,49 @@
     <div class="nav-auth" id="authArea"></div>
   </nav>
 
-  <main>
+  <main lang="he" dir="rtl">
     <section class="section legal-page">
       <div class="container legal-content">
-        <span class="tag" data-i18n="privacy.tag">פרטיות</span>
-        <h1 class="page-title" data-i18n-html="privacy.title">מדיניות <span class="accent">פרטיות</span></h1>
-        <p class="legal-meta" data-i18n="terms.updated">עודכן: יולי 2026</p>
+        <span class="tag">פרטיות</span>
+        <h1 class="page-title">מדיניות <span class="accent">פרטיות</span></h1>
+        <p class="legal-meta">עודכן: דצמבר 2026</p>
+        <p class="legal-meta"><a href="/en/privacy.html" lang="en" dir="ltr">English</a></p>
 
         <div class="legal-section">
-          <h2 data-i18n="privacy.h1">מה אנחנו אוספים</h2>
-          <ul class="legal-list">
-            <li data-i18n="privacy.l1">פרטי חשבון: אימייל, שם תצוגה (בהרשמה)</li>
-            <li data-i18n="privacy.l2">תוכן שאתם מפרסמים: ספוטים, חוויות, קפיצות שרשמתם</li>
-            <li data-i18n="privacy.l3">נתוני שימוש בסיסיים: דפדפן, מכשיר (לתפעול האתר)</li>
-          </ul>
+          <h2>מי אנחנו</h2>
+          <p>Senders היא קהילה ואפליקציה (אתר, iPhone ו-Android) למציאת ספוטים לקפיצה למים בישראל ולשיתוף סרטונים וחוויות. המדיניות הזו מסבירה איזה מידע נאסף, למה, ומה הזכויות שלכם.</p>
         </div>
-
         <div class="legal-section">
-          <h2 data-i18n="privacy.h2">למה אנחנו משתמשים בזה</h2>
-          <ul class="legal-list">
-            <li data-i18n="privacy.l4">הפעלת חשבון והתחברות</li>
-            <li data-i18n="privacy.l5">הצגת ספוטים וחוויות לקהילה</li>
-            <li data-i18n="privacy.l6">מודרציה, אבטחה ותמיכה</li>
-          </ul>
+          <h2>מה אנחנו אוספים</h2>
+          <ul class="legal-list"><li><strong>פרטי חשבון:</strong> אימייל, שם תצוגה, ואם בחרתם — תמונת פרופיל וטקסט "על עצמי". בהתחברות עם Google או Apple אנחנו מקבלים מהם את האימייל ואת השם (ב-Apple אפשר להסתיר את האימייל).</li><li><strong>תוכן שאתם מפרסמים:</strong> ספוטים, סרטוני קפיצה, כיתובים, תגובות, פוסטים בקהילה, מפגשים, לייקים ושמירות.</li><li><strong>דיווחים וחסימות:</strong> דיווחים ששלחתם על תוכן או משתמשים, ומשתמשים שחסמתם.</li><li><strong>התראות (באפליקציה, אם אישרתם):</strong> מזהה התראות של המכשיר (token) כדי לשלוח לכם עדכונים כמו אישור ספוט או תגובה חדשה.</li><li><strong>נתונים טכניים:</strong> לוגים בסיסיים של השרת (כתובת IP, סוג דפדפן/מכשיר, זמן) לתפעול, אבטחה ומניעת ניצול לרעה.</li></ul><p>אנחנו לא אוספים מיקום מהמכשיר, לא מציגים פרסומות ולא משתמשים בכלי מעקב או פרסום של צד שלישי.</p>
         </div>
-
         <div class="legal-section">
-          <h2 data-i18n="privacy.h3">איפה הנתונים נשמרים</h2>
-          <p data-i18n="privacy.p3">החשבונות והתוכן מאוחסנים ב-Supabase (שירות ענן מאובטח). אנחנו לא מוכרים את המידע שלכם לצדדים שלישיים.</p>
+          <h2>למה אנחנו משתמשים במידע</h2>
+          <ul class="legal-list"><li>הפעלת החשבון, התחברות ואישור משתמשים חדשים</li><li>הצגת ספוטים, סרטונים ותגובות לקהילה</li><li>שליחת התראות שביקשתם</li><li>מודרציה, טיפול בדיווחים, אבטחה ותמיכה</li></ul>
         </div>
-
         <div class="legal-section">
-          <h2 data-i18n="privacy.h4">הזכויות שלכם</h2>
-          <p data-i18n="privacy.p4">אפשר לבקש עדכון או מחיקת חשבון — פנו אלינו באינסטגרם. תוכן שפורסם בקהילה עשוי להישאר אנונימי לאחר מחיקה.</p>
+          <h2>עם מי המידע משותף</h2>
+          <p>אנחנו לא מוכרים מידע. ספקי שירות שמעבדים מידע עבורנו בלבד:</p><ul class="legal-list"><li>Google Firebase (Google Cloud) — מסד נתונים והתחברות</li><li>Cloudflare — אחסון האתר, שרת ה-API ואחסון סרטונים ותמונות (R2)</li><li>Google Firebase Cloud Messaging ו-Apple Push Notification service — משלוח התראות</li><li>Google ו-Apple — התחברות, אם בחרתם בה</li><li>OpenStreetMap — אריחי המפה; Google Fonts — גופנים (מקבלים כתובת IP בעת טעינה)</li></ul><p>תוכן שפרסמתם (שם תצוגה, תמונת פרופיל, סרטונים, תגובות) גלוי למשתמשים אחרים בקהילה.</p>
         </div>
-
         <div class="legal-section">
-          <h2 data-i18n="privacy.h5">יצירת קשר</h2>
-          <p><span data-i18n="privacy.p5">שאלות על פרטיות:</span> <a class="ig-handle" href="https://www.instagram.com/ilay_zloof/" target="_blank" rel="noopener noreferrer">@ilay_zloof</a></p>
+          <h2>כמה זמן נשמר המידע</h2>
+          <p>כל עוד החשבון פעיל. כשמוחקים את החשבון נמחקים הפרופיל, הסרטונים (כולל הקבצים), התגובות, הלייקים, השמירות, הדיווחים, החסימות ומזהי ההתראות. ספוטים שהוספתם נשארים במפה ללא קישור אליכם. גיבויים טכניים של ספקי השירות נמחקים במחזור הרגיל שלהם.</p>
+        </div>
+        <div class="legal-section">
+          <h2>הזכויות שלכם</h2>
+          <p>אפשר לעיין במידע, לעדכן אותו בעריכת הפרופיל, ולמחוק את החשבון בעצמכם מתוך האפליקציה (עריכת פרופיל ← הגדרות ← מחיקת חשבון) או לפי ההוראות ב<a href="/delete-account.html">דף מחיקת החשבון</a>. לבקשות נוספות (עותק של המידע, תיקון, התנגדות) פנו אלינו בפרטים למטה. זכויות אלה ניתנות לפי חוק הגנת הפרטיות ותקנותיו, וכן לפי ה-GDPR כשהוא חל.</p>
+        </div>
+        <div class="legal-section">
+          <h2>ילדים</h2>
+          <p>השירות אינו מיועד לילדים מתחת לגיל 16, ואיננו אוספים ביודעין מידע עליהם.</p>
+        </div>
+        <div class="legal-section">
+          <h2>אבטחה</h2>
+          <p>הגישה לנתונים מוגבלת בהרשאות ברמת מסד הנתונים, התקשורת מוצפנת (HTTPS), ומפתחות ניהול נשמרים רק בשרת.</p>
+        </div>
+        <div class="legal-section">
+          <h2>שינויים ויצירת קשר</h2>
+          <p>נעדכן כאן אם המדיניות משתנה. שאלות על פרטיות: <a href="mailto:%VITE_SUPPORT_EMAIL%" dir="ltr">%VITE_SUPPORT_EMAIL%</a> או באינסטגרם <a class="ig-handle" href="https://www.instagram.com/ilay_zloof/" target="_blank" rel="noopener noreferrer">@ilay_zloof</a>. ראו גם <a href="/support.html">תמיכה</a>.</p>
         </div>
       </div>
     </section>
@@ -144,11 +153,12 @@
         var box = document.createElement('div');
         box.id = 'bootFailsafe';
         box.setAttribute('role', 'alert');
-        box.dir = 'rtl';
+        var he = document.documentElement.getAttribute('lang') === 'he';
+        box.dir = he ? 'rtl' : 'ltr';
         box.style.cssText = 'position:fixed;inset:auto 12px 24px 12px;z-index:2147483647;padding:16px;border-radius:14px;background:#171f28;color:#e8eef3;font:15px/1.5 system-ui,-apple-system,sans-serif;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.45);border:1px solid rgba(232,238,243,.15)';
-        box.innerHTML = '<p style="margin:0 0 12px">הטעינה לוקחת יותר מדי זמן.</p>'
-          + '<button type="button" style="font:inherit;padding:8px 18px;border:0;border-radius:999px;background:#c4a35a;color:#14110b;font-weight:600">טעינה מחדש</button>'
-          + ' <a href="/login.html" style="color:#c4a35a;margin-inline-start:12px">להתחברות</a>';
+        box.innerHTML = '<p style="margin:0 0 12px">' + (he ? 'הטעינה לוקחת יותר מדי זמן.' : 'Loading is taking too long.') + '</p>'
+          + '<button type="button" style="font:inherit;padding:8px 18px;border:0;border-radius:999px;background:#c4a35a;color:#14110b;font-weight:600">' + (he ? 'טעינה מחדש' : 'Reload') + '</button>'
+          + ' <a href="/login.html" style="color:#c4a35a;margin-inline-start:12px">' + (he ? 'להתחברות' : 'Sign in') + '</a>';
         box.querySelector('button').onclick = function () { location.reload(); };
         (document.body || document.documentElement).appendChild(box);
       }, 6000);

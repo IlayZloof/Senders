@@ -26,9 +26,13 @@
       }
       var theme = resolved();
       var root = document.documentElement;
-      var lang = 'he';
+      // Language (js/i18n.js readLang): saved choice > device language > English.
+      var lang = 'en';
       try {
-        lang = localStorage.getItem('senders-lang') === 'en' ? 'en' : 'he';
+        var savedLang = localStorage.getItem('senders-lang');
+        var devLang = localStorage.getItem('senders-device-lang')
+          || (navigator.languages && navigator.languages[0]) || navigator.language || '';
+        lang = savedLang === 'en' || savedLang === 'he' ? savedLang : (/^(he|iw)([-_]|$)/i.test(devLang) ? 'he' : 'en');
       } catch (e2) {}
       root.setAttribute('lang', lang);
       root.setAttribute('dir', lang === 'en' ? 'ltr' : 'rtl');
@@ -51,7 +55,7 @@
   <title data-i18n="meta.title.spot">ספוט — Senders</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="preconnect" href="%VITE_SUPABASE_URL%" crossorigin />
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
   <!-- Fonts must never block first paint (a stalled fonts request = white screen on iPhone). -->
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@500;600;700&display=swap" media="print" onload="this.media='all'" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@500;600;700&display=swap" /></noscript>
@@ -131,6 +135,11 @@
     import { compressImageFile } from './js/media.js';
     import { emptySpotMediaHtml, getSpotMedia } from './js/spots-util.js';
     import { initSpotSlider } from './js/spot-slider.js';
+    import { reportContent } from './js/store.js';
+    import { openReportDialog } from './js/moderation.js';
+
+    // Spot report dialog reasons -> reports.reason (migration 025).
+    const SPOT_REPORT_REASONS = { 'מידע לא מדויק': 'false_info', 'ספוט מסוכן / סגור': 'dangerous', 'תוכן לא הולם': 'other', 'אחר': 'other' };
 
     initNav();
     showGuestBanner();
@@ -186,7 +195,7 @@
                   ${item.type === 'video' ? `
                     <video class="spot-slider-video" src="${escapeHtml(item.src)}" playsinline webkit-playsinline muted defaultMuted loop preload="${i === 0 ? 'auto' : 'metadata'}"></video>
                     <span class="spot-media-badge">${t('common.video')}</span>
-                    ${item.reelId ? `<a class="spot-reel-open" href="reels.html?v=${encodeURIComponent(item.reelId)}">▶ צפייה ברילס</a>` : ''}
+                    ${item.reelId ? `<a class="spot-reel-open" href="reels.html?v=${encodeURIComponent(item.reelId)}">▶ ${t('pages.spot.watchReel')}</a>` : ''}
                   ` : `
                     <img src="${escapeHtml(item.src)}" alt="${escapeHtml(displaySpotName(spot))}${item.caption ? ` — ${escapeHtml(item.caption)}` : (multi ? ` — ${i + 1}` : '')}" class="spot-slider-img" ${i === 0 ? '' : 'loading="lazy"'} />
                   `}
@@ -315,6 +324,7 @@
                       </div>
                       ${post.text ? `<p class="community-card-text">${escapeHtml(post.text)}</p>` : ''}
                       ${photo ? `<img class="community-card-photo" src="${photo}" alt="${escapeHtml(t('community.photoAlt', { name: displaySpotName(spot) }))}" />` : ''}
+                      ${post.id && post.userId && post.userId !== session?.user?.id ? `<button type="button" class="reels-cmt-mod" data-post-report="${escapeHtml(post.id)}" data-post-user="${escapeHtml(post.userId)}" data-post-text="${escapeHtml(String(post.text || '').slice(0, 200))}">${escapeHtml(t('report.action'))}</button>` : ''}
                     </article>
                   `;
                 }).join('') : `<p class="muted">${t('spot.noField')}</p>`}
@@ -404,6 +414,19 @@
 
       document.getElementById('reportCancel')?.addEventListener('click', () => reportDialog.close());
 
+      document.getElementById('spotPostsList')?.addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-post-report]');
+        if (!btn) return;
+        const s = await requireAuth();
+        if (!s) return;
+        openReportDialog({
+          targetType: 'post',
+          targetId: btn.getAttribute('data-post-report'),
+          targetUserId: btn.getAttribute('data-post-user') || null,
+          context: { spot_id: spotId, excerpt: btn.getAttribute('data-post-text') || '' },
+        });
+      });
+
       reportForm?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const s = await requireAuth();
@@ -412,13 +435,24 @@
         const reason = fd.get('reason');
         if (!reason) return;
         try {
-          await submitSpotReport({
-            spotId,
-            spotName: spot.name,
-            userId: s.user.id,
-            reason,
-            details: fd.get('details') || '',
-          });
+          // Moderation queue (reports, migration 025) + the existing admin notification.
+          const results = await Promise.allSettled([
+            reportContent({
+              targetType: 'spot',
+              targetId: spotId,
+              reason: SPOT_REPORT_REASONS[reason] || 'other',
+              details: [reason, fd.get('details') || ''].filter(Boolean).join(' — '),
+              context: { excerpt: spot.name },
+            }),
+            submitSpotReport({
+              spotId,
+              spotName: spot.name,
+              userId: s.user.id,
+              reason,
+              details: fd.get('details') || '',
+            }),
+          ]);
+          if (!results.some((r) => r.status === 'fulfilled')) throw results[0].reason;
           reportDialog.close();
           alert(t('spot.reportOk'));
         } catch {
@@ -473,7 +507,7 @@
             photo = await compressImageFile(file);
           } catch (err) {
             if (msg) msg.innerHTML = `<p class="form-error">${escapeHtml(err.message || t('spot.imgBig'))}</p>`;
-            else alert(err.message || 'התמונה גדולה מדי');
+            else alert(err.message || t('spot.imgBig'));
             return;
           }
         }
@@ -483,7 +517,7 @@
           renderSpot();
         } catch (err) {
           if (msg) msg.innerHTML = `<p class="form-error">${escapeHtml(err.message || t('spot.postFail'))}</p>`;
-          else alert(err.message || 'הפרסום נכשל');
+          else alert(err.message || t('spot.postFail'));
         } finally {
           if (submitBtn) submitBtn.disabled = false;
         }
@@ -503,11 +537,12 @@
         var box = document.createElement('div');
         box.id = 'bootFailsafe';
         box.setAttribute('role', 'alert');
-        box.dir = 'rtl';
+        var he = document.documentElement.getAttribute('lang') === 'he';
+        box.dir = he ? 'rtl' : 'ltr';
         box.style.cssText = 'position:fixed;inset:auto 12px 24px 12px;z-index:2147483647;padding:16px;border-radius:14px;background:#171f28;color:#e8eef3;font:15px/1.5 system-ui,-apple-system,sans-serif;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.45);border:1px solid rgba(232,238,243,.15)';
-        box.innerHTML = '<p style="margin:0 0 12px">הטעינה לוקחת יותר מדי זמן.</p>'
-          + '<button type="button" style="font:inherit;padding:8px 18px;border:0;border-radius:999px;background:#c4a35a;color:#14110b;font-weight:600">טעינה מחדש</button>'
-          + ' <a href="/login.html" style="color:#c4a35a;margin-inline-start:12px">להתחברות</a>';
+        box.innerHTML = '<p style="margin:0 0 12px">' + (he ? 'הטעינה לוקחת יותר מדי זמן.' : 'Loading is taking too long.') + '</p>'
+          + '<button type="button" style="font:inherit;padding:8px 18px;border:0;border-radius:999px;background:#c4a35a;color:#14110b;font-weight:600">' + (he ? 'טעינה מחדש' : 'Reload') + '</button>'
+          + ' <a href="/login.html" style="color:#c4a35a;margin-inline-start:12px">' + (he ? 'להתחברות' : 'Sign in') + '</a>';
         box.querySelector('button').onclick = function () { location.reload(); };
         (document.body || document.documentElement).appendChild(box);
       }, 6000);
