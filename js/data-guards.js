@@ -2,9 +2,15 @@
  * Pure, DOM-free guards shared by the data layer. Each one exists because of a
  * real bug class (see docs/LESSONS.md). Covered by tests/data-guards.test.js.
  */
+import { t } from './i18n.js';
 
 const GENERIC_NAMES = new Set(['', 'משתמש', 'user', 'User']);
-const GENERIC_SPOT_NAMES = new Set(['', 'ספוט', 'spot']);
+const GENERIC_SPOT_NAMES = new Set(['', 'ספוט', 'spot', 'Spot']);
+
+/** A placeholder display name ('משתמש' / 'User'), not one the person chose. */
+export function isGenericDisplayName(name) {
+  return GENERIC_NAMES.has(String(name ?? '').trim());
+}
 
 /** Ids (and aliases) of every spot in a list. */
 export function spotIdSet(spots) {
@@ -48,7 +54,7 @@ function clean(v) {
 }
 
 /** Live profile name first, then the copy stored on the row, then a fallback. */
-export function liveDisplayName(profile, stored, fallback = 'משתמש') {
+export function liveDisplayName(profile, stored, fallback = t('common.user')) {
   const live = clean(profile?.display_name ?? profile?.displayName);
   if (live && !GENERIC_NAMES.has(live)) return live;
   const copy = clean(stored);
@@ -66,7 +72,7 @@ export function findSpotByRef(spots, spotId) {
   );
 }
 
-export function liveSpotName(spots, spotId, stored, fallback = 'ספוט') {
+export function liveSpotName(spots, spotId, stored, fallback = t('common.spot')) {
   const live = clean(findSpotByRef(spots, spotId)?.name);
   if (live) return live;
   const copy = clean(stored);
@@ -99,14 +105,14 @@ const MIME_ALIASES = {
 };
 
 export const VIDEO_ERR = {
-  tooBig: (mb) => `הסרטון גדול מדי (${mb}MB). אפשר להעלות עד 40MB — קצרו אותו בעורך או צלמו באיכות נמוכה יותר ונסו שוב.`,
-  badType: 'סוג הקובץ לא נתמך. אפשר להעלות MP4, MOV (כולל HEVC מאייפון), WebM או 3GP.',
-  empty: 'הקובץ ריק או פגום. בחרו סרטון אחר.',
-  network: 'החיבור לאינטרנט נקטע בזמן ההעלאה. בדקו את החיבור ונסו שוב.',
-  forbidden: 'אין הרשאה להעלות — ייתכן שהחשבון עדיין ממתין לאישור, או שצריך להתחבר מחדש.',
-  auth: 'פג תוקף ההתחברות. התחברו מחדש ונסו שוב.',
-  server: 'השרת לא הצליח לשמור את הסרטון כרגע. נסו שוב בעוד דקה.',
-  generic: 'העלאת הסרטון נכשלה',
+  tooBig: (mb) => t('video.err.tooBig', { mb }),
+  get badType() { return t('video.err.badType'); },
+  get empty() { return t('video.err.empty'); },
+  get network() { return t('video.err.network'); },
+  get forbidden() { return t('video.err.forbidden'); },
+  get auth() { return t('video.err.auth'); },
+  get server() { return t('video.err.server'); },
+  get generic() { return t('video.err.generic'); },
 };
 
 /** Base MIME the storage bucket accepts, or '' when not allowed. */
@@ -123,7 +129,7 @@ export function videoContentType(file) {
 
 /** Client-side check before any byte is uploaded. */
 export function validateVideoFile(file, maxBytes = MAX_VIDEO_BYTES) {
-  if (!file) return { ok: false, error: 'נא לבחור סרטון' };
+  if (!file) return { ok: false, error: t('video.err.choose') };
   const type = videoContentType(file);
   if (!type) return { ok: false, error: VIDEO_ERR.badType };
   if (!file.size) return { ok: false, error: VIDEO_ERR.empty };

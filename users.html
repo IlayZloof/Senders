@@ -105,19 +105,19 @@
           <div class="admin-stats" id="userSummary"></div>
 
           <div class="admin-section">
-            <h2>👥 משתמשים</h2>
+            <h2 data-i18n="users.h">👥 משתמשים</h2>
             <div class="users-toolbar">
-              <input type="search" id="userSearch" placeholder="חיפוש לפי שם או אימייל..." />
+              <input type="search" id="userSearch" placeholder="חיפוש לפי שם או אימייל..." data-i18n-placeholder="users.search" />
               <select id="roleFilter">
-                <option value="all">כל התפקידים</option>
-                <option value="admin">מנהלים</option>
-                <option value="user">משתמשים</option>
+                <option value="all" data-i18n="users.roles">כל התפקידים</option>
+                <option value="admin" data-i18n="users.admins">מנהלים</option>
+                <option value="user" data-i18n="users.users">משתמשים</option>
               </select>
               <select id="statusFilter">
-                <option value="all" selected>כל הסטטוסים</option>
-                <option value="disabled">מושבתים</option>
-                <option value="active">פעילים</option>
-                <option value="pending">ממתינים לאישור</option>
+                <option value="all" selected data-i18n="users.statusAll">כל הסטטוסים</option>
+                <option value="disabled" data-i18n="users.disabled">מושבתים</option>
+                <option value="active" data-i18n="users.active">פעילים</option>
+                <option value="pending" data-i18n="pages.users.pendingFilter">ממתינים לאישור</option>
               </select>
             </div>
 
@@ -135,16 +135,16 @@
                   </tr>
                 </thead>
                 <tbody id="usersBody">
-                  <tr><td colspan="7" class="admin-empty">טוען...</td></tr>
+                  <tr><td colspan="7" class="admin-empty" data-i18n="common.loading">טוען...</td></tr>
                 </tbody>
               </table>
             </div>
           </div>
 
           <div class="admin-section">
-            <h2>📜 יומן פעולות</h2>
+            <h2 data-i18n="users.audit">📜 יומן פעולות</h2>
             <div id="auditList" class="audit-list">
-              <p class="admin-empty">טוען...</p>
+              <p class="admin-empty" data-i18n="common.loading">טוען...</p>
             </div>
           </div>
         </div>
@@ -154,6 +154,7 @@
 
   <script type="module">
     import { initNav, requireAdmin, formatDate, escapeHtml } from './js/ui.js';
+    import { t } from './js/i18n.js';
     import {
       getAllUsers,
       getAdminUserSummary,
@@ -170,13 +171,13 @@
     let currentSession = null;
 
     function roleLabel(isAdmin) {
-      return isAdmin ? 'מנהל' : 'משתמש';
+      return isAdmin ? t('pages.users.roleAdmin') : t('common.user');
     }
 
     function statusLabel(status) {
-      if (status === 'disabled') return 'מושבת';
-      if (status === 'pending') return 'ממתין';
-      return 'פעיל';
+      if (status === 'disabled') return t('pages.users.statusDisabled');
+      if (status === 'pending') return t('admin.waiting');
+      return t('pages.users.statusActive');
     }
 
     function filteredUsers() {
@@ -199,7 +200,7 @@
       const users = filteredUsers();
 
       if (!users.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="admin-empty">אין משתמשים להצגה</td></tr>';
+        tbody.innerHTML = `<tr><td colspan="7" class="admin-empty">${t('pages.users.none')}</td></tr>`;
         return;
       }
 
@@ -209,12 +210,12 @@
         const waiting = status === 'disabled' || status === 'pending';
         return `
           <tr class="${waiting ? 'row-disabled' : ''}">
-            <td><strong>${u.display_name || 'משתמש'}</strong></td>
+            <td><strong>${u.display_name || t('common.user')}</strong></td>
             <td class="users-email" dir="ltr">${u.email || '—'}</td>
             <td>
               <select class="role-select" data-id="${u.id}" ${isSelf ? 'disabled' : ''}>
-                <option value="user" ${!u.is_admin ? 'selected' : ''}>משתמש</option>
-                <option value="admin" ${u.is_admin ? 'selected' : ''}>מנהל</option>
+                <option value="user" ${!u.is_admin ? 'selected' : ''}>${t('common.user')}</option>
+                <option value="admin" ${u.is_admin ? 'selected' : ''}>${t('pages.users.roleAdmin')}</option>
               </select>
             </td>
             <td><span class="status-badge ${waiting ? 'pending' : 'approved'}">${statusLabel(status)}</span></td>
@@ -224,9 +225,9 @@
               ${isSelf ? '' : `
                 <div class="users-actions">
                   <button class="btn ${waiting ? 'btn-primary' : 'btn-ghost'} btn-sm status-toggle" data-id="${u.id}" data-status="${waiting ? 'disabled' : 'active'}">
-                    ${waiting ? 'הפעלה' : 'השבתה'}
+                    ${waiting ? t('pages.users.activate') : t('pages.users.disable')}
                   </button>
-                  <button type="button" class="btn btn-ghost btn-sm delete-user-btn" data-id="${u.id}" data-name="${escapeHtml(u.display_name || u.email || '')}">מחיקה</button>
+                  <button type="button" class="btn btn-ghost btn-sm delete-user-btn" data-id="${u.id}" data-name="${escapeHtml(u.display_name || u.email || '')}">${t('admin.delete')}</button>
                 </div>
               `}
             </td>
@@ -252,7 +253,7 @@
         btn.addEventListener('click', async () => {
           const id = btn.dataset.id;
           const next = btn.dataset.status === 'disabled' ? 'active' : 'disabled';
-          const msg = next === 'disabled' ? 'לדחות / להשבית משתמש זה?' : 'להפעיל משתמש זה?';
+          const msg = next === 'disabled' ? t('pages.users.disableConfirm') : t('pages.users.activateConfirm');
           if (!confirm(msg)) return;
           try {
             await updateUserStatus(id, next);
@@ -266,8 +267,8 @@
       tbody.querySelectorAll('.delete-user-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const id = btn.dataset.id;
-          const name = btn.dataset.name || 'המשתמש';
-          if (!confirm(`למחוק את ${name} לגמרי מהאתר? הוא יצטרך להירשם מחדש ולחכות להפעלה.`)) return;
+          const name = btn.dataset.name || t('pages.users.theUser');
+          if (!confirm(t('pages.users.deleteConfirm', { name }))) return;
           btn.disabled = true;
           try {
             await deleteUser(id);
@@ -293,7 +294,7 @@
       const list = document.getElementById('auditList');
       const entries = await getAuditLog(30);
       if (!entries.length) {
-        list.innerHTML = '<p class="admin-empty">אין פעולות עדיין</p>';
+        list.innerHTML = `<p class="admin-empty">${t('pages.users.noAudit')}</p>`;
         return;
       }
 
@@ -318,11 +319,11 @@
       });
 
       document.getElementById('userSummary').innerHTML = `
-        <div class="stat-card"><span class="num">${summary.total}</span><span class="label">סה״כ משתמשים</span></div>
-        <div class="stat-card"><span class="num">${summary.active}</span><span class="label">פעילים</span></div>
-        <div class="stat-card"><span class="num">${summary.pending || 0}</span><span class="label">ממתינים</span></div>
-        <div class="stat-card"><span class="num">${summary.disabled}</span><span class="label">מושבתים</span></div>
-        <div class="stat-card"><span class="num">${summary.admins}</span><span class="label">מנהלים</span></div>
+        <div class="stat-card"><span class="num">${summary.total}</span><span class="label">${t('pages.users.statTotal')}</span></div>
+        <div class="stat-card"><span class="num">${summary.active}</span><span class="label">${t('users.active')}</span></div>
+        <div class="stat-card"><span class="num">${summary.pending || 0}</span><span class="label">${t('pages.users.statPending')}</span></div>
+        <div class="stat-card"><span class="num">${summary.disabled}</span><span class="label">${t('users.disabled')}</span></div>
+        <div class="stat-card"><span class="num">${summary.admins}</span><span class="label">${t('users.admins')}</span></div>
       `;
 
       renderUsers();

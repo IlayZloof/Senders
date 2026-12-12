@@ -140,7 +140,7 @@ function commentAvatarHtml(comment) {
   if (src) {
     return `<img class="reels-cmt-avatar" src="${escapeHtml(src)}" alt="" onerror="this.onerror=null;this.src='${DEFAULT_AVATAR}'">`;
   }
-  const initial = String(comment?.displayName || 'מ').trim().charAt(0) || 'מ';
+  const initial = String(comment?.displayName || t('common.user')).trim().charAt(0) || '?';
   return `<span class="reels-cmt-avatar-fallback" aria-hidden="true">${escapeHtml(initial)}</span>`;
 }
 

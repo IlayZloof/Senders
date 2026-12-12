@@ -47,11 +47,12 @@ import { normalizeRocks, RETIRED_MEDIA_SRCS } from './spots-util.js';
 import {
   hiddenSpotIdSet, filterBySpotVisibility, liveDisplayName, liveSpotName, applyLiveNames,
   videoContentType, validateVideoFile, uploadErrorMessage, MAX_VIDEO_BYTES, VIDEO_ERR, clearWebmAlphaFlag,
-  withoutBlockedUsers, buildReportRow,
+  withoutBlockedUsers, buildReportRow, isGenericDisplayName,
 } from './data-guards.js';
 
 import { reportMissingSchema } from './missing-feature.js';
 import { isOwnerEmail, isVerifiedOwner } from './owners.js';
+import { STRINGS, readLang, t } from './i18n.js';
 import { apiUrl, isNative, nativePlatform, publicUrl } from './native/platform.js';
 import { configured, firebaseAuth, firebaseDb, readFirebaseConfig, waitForAuthReady } from './firebase.js';
 
@@ -201,7 +202,7 @@ function write(key, data) {
   } catch (err) {
     const quota = err?.name === 'QuotaExceededError' || err?.code === 22 || err?.code === 1014;
     if (quota) {
-      throw new Error('אין מספיק מקום במכשיר. נסו בלי תמונה או תמונה קטנה יותר.');
+      throw new Error(t('err.storageFull'));
     }
     throw err;
   }
@@ -386,7 +387,7 @@ function authDisplayName(authUser, fallback) {
     meta.name ||
     meta.display_name ||
     (authUser?.email ? authUser.email.split('@')[0] : '') ||
-    'משתמש'
+    t('common.user')
   );
 }
 
@@ -507,7 +508,7 @@ function sessionFromAuth(authUser, accessToken, profile) {
       ? { ...profile, email: profile.email || authUser.email }
       : {
           id: authUser.id,
-          display_name: authUser.user_metadata?.display_name || 'משתמש',
+          display_name: authUser.user_metadata?.display_name || t('common.user'),
           email: authUser.email,
           is_admin: isAdminEmail(email),
           status: newAccountStatus(email),
@@ -771,7 +772,7 @@ export async function completeRedirectSignIn() {
 
 export async function signInWithGoogle(redirectPath = 'index.html') {
   if (!hasCloud) {
-    throw new Error('התחברות עם Google דורשת חיבור לשרת');
+    throw new Error(t('err.googleNeedsServer'));
   }
 
   if (isNative()) {
@@ -789,7 +790,7 @@ export async function signInWithGoogle(redirectPath = 'index.html') {
 
 export async function signInWithApple(redirectPath = 'index.html') {
   if (!hasCloud) {
-    throw new Error('התחברות עם Apple דורשת חיבור לשרת');
+    throw new Error(t('err.appleNeedsServer'));
   }
   if (isNative()) {
     const { appleCredential } = await loadNativeAuth();
@@ -802,7 +803,7 @@ export async function signInWithApple(redirectPath = 'index.html') {
         await firebaseUpdateProfile(cred.user, { displayName: signIn.name.slice(0, PROFILE_NAME_MAX) }).catch(() => {});
         const profile = await ensureProfileForAuthUser(user, signIn.name);
         const generated = !profile?.display_name
-          || profile.display_name === 'משתמש'
+          || isGenericDisplayName(profile.display_name)
           || profile.display_name === String(user.email || '').split('@')[0];
         if (generated) {
           await updateDoc(doc(db, 'profiles', user.id), { display_name: signIn.name.slice(0, PROFILE_NAME_MAX) });
@@ -824,7 +825,7 @@ function signUpLocal(normalizedEmail, password, displayName) {
   const isAdminUser = isAdminEmail(normalizedEmail);
   const users = read(LS_USERS);
   if (users.some((u) => u.email === normalizedEmail)) {
-    throw new Error('כתובת האימייל כבר רשומה. התחברו או אפסו סיסמה.');
+    throw new Error(t('err.emailInUse'));
   }
 
   const user = {
@@ -849,9 +850,9 @@ function signInLocal(normalizedEmail, password, { fromCloudFallback = false } = 
   const user = users.find((u) => u.email === normalizedEmail && u.password === password);
   if (!user) {
     if (fromCloudFallback) {
-      throw new Error('לא מצליחים להתחבר לשרת. נסו שוב או הירשמו במצב מקומי');
+      throw new Error(t('err.serverUnreachableSignup'));
     }
-    throw new Error('אימייל או סיסמה שגויים');
+    throw new Error(t('err.badCredentials'));
   }
   if (isAdminEmail(normalizedEmail)) user.is_admin = true;
   user.last_login_at = new Date().toISOString();
@@ -881,7 +882,7 @@ export async function signUp(email, password, displayName) {
         return signUpLocal(normalizedEmail, password, displayName);
       }
       if (err?.code === 'auth/email-already-in-use') {
-        throw Object.assign(new Error('כתובת האימייל כבר רשומה. התחברו או אפסו סיסמה.'), {
+        throw Object.assign(new Error(t('err.emailInUse')), {
           code: 'user_already_exists',
           cause: err,
         });
@@ -1165,7 +1166,7 @@ export async function deleteMyAccount() {
 
 export async function requestPasswordReset(email) {
   const normalizedEmail = (email || '').toLowerCase().trim();
-  if (!normalizedEmail) throw new Error('נא להזין אימייל');
+  if (!normalizedEmail) throw new Error(t('err.enterEmail'));
 
   if (useCloud()) {
     try {
@@ -1193,7 +1194,7 @@ export async function requestPasswordReset(email) {
  */
 export async function updatePassword(password, oobCode = '') {
   if (!password || String(password).length < 6) {
-    throw new Error('הסיסמה חייבת להכיל לפחות 6 תווים');
+    throw new Error(t('err.passwordShort'));
   }
 
   if (useCloud()) {
@@ -1207,18 +1208,18 @@ export async function updatePassword(password, oobCode = '') {
     return { updated: true };
   }
 
-  throw new Error('עדכון סיסמה דרך קישור זמין רק כשמחוברים לשרת');
+  throw new Error(t('err.resetNeedsServer'));
 }
 
 export async function resetLocalPassword(email, newPassword) {
   if (useCloud()) {
-    throw new Error('יש לאפס סיסמה דרך האימייל');
+    throw new Error(t('err.resetViaEmail'));
   }
 
   const normalizedEmail = (email || '').toLowerCase().trim();
-  if (!normalizedEmail) throw new Error('נא להזין אימייל');
+  if (!normalizedEmail) throw new Error(t('err.enterEmail'));
   if (!newPassword || String(newPassword).length < 6) {
-    throw new Error('הסיסמה חייבת להכיל לפחות 6 תווים');
+    throw new Error(t('err.passwordShort'));
   }
 
   const users = read(LS_USERS);
@@ -1318,11 +1319,11 @@ async function uploadMedia(kind, blob, { onProgress, signal } = {}) {
 export async function updateProfileAvatar(dataUrl) {
   const session = await getSession();
   const userId = session?.user?.id || session?.profile?.id;
-  if (!userId) throw new Error('צריך להתחבר כדי לעדכן תמונת פרופיל');
+  if (!userId) throw new Error(t('err.signInForPhoto'));
   const input = String(dataUrl || '').trim();
   const clearing = !input;
   if (!clearing && !input.startsWith('data:image/')) {
-    throw new Error('נא לבחור קובץ תמונה');
+    throw new Error(t('image.err.choose'));
   }
 
   let avatarUrl = clearing ? '' : input;
@@ -1332,13 +1333,13 @@ export async function updateProfileAvatar(dataUrl) {
       try {
         avatarUrl = (await uploadMedia('avatar', dataUrlToBlob(input))).url;
       } catch (err) {
-        throw new Error(err?.code === 'unauthenticated' ? 'צריך להתחבר' : 'לא הצלחנו לשמור את התמונה');
+        throw new Error(err?.code === 'unauthenticated' ? t('err.signIn') : t('err.photoSave'));
       }
     }
     try {
       await updateDoc(doc(db, 'profiles', userId), { avatar_url: avatarUrl });
     } catch (err) {
-      throw new Error(clearing ? 'לא הצלחנו להסיר את התמונה' : 'לא הצלחנו לשמור את התמונה', { cause: err });
+      throw new Error(clearing ? t('err.photoRemove') : t('err.photoSave'), { cause: err });
     }
     if (auth?.currentUser) firebaseUpdateProfile(auth.currentUser, { photoURL: avatarUrl || null }).catch(() => {});
   }
@@ -1367,11 +1368,11 @@ export async function clearProfileAvatar() {
 export async function updateProfile({ displayName, bio } = {}) {
   const session = await getSession();
   const userId = session?.user?.id || session?.profile?.id;
-  if (!userId) throw new Error('צריך להתחבר כדי לערוך פרופיל');
+  if (!userId) throw new Error(t('err.signInForProfile'));
 
   const name = String(displayName || '').trim();
-  if (!name) throw new Error('נא למלא שם תצוגה');
-  if (name.length > PROFILE_NAME_MAX) throw new Error('שם התצוגה ארוך מדי');
+  if (!name) throw new Error(t('err.nameRequired'));
+  if (name.length > PROFILE_NAME_MAX) throw new Error(t('err.nameTooLong'));
 
   const bioText = String(bio || '').trim().slice(0, PROFILE_BIO_MAX);
   writeBioCache(userId, bioText);
@@ -1388,7 +1389,7 @@ export async function updateProfile({ displayName, bio } = {}) {
     try {
       await updateDoc(doc(db, 'profiles', userId), { display_name: name, bio: bioText });
     } catch (err) {
-      throw new Error(err?.message || 'לא הצלחנו לשמור את הפרופיל');
+      throw new Error(err?.message || t('err.profileSave'));
     }
     if (auth?.currentUser) firebaseUpdateProfile(auth.currentUser, { displayName: name }).catch(() => {});
   }
@@ -1905,7 +1906,7 @@ export async function addSpot(spot, userId, profile) {
   pending.push(newSpot);
   write(LS_PENDING, pending);
 
-  const submitter = (await getProfile(userId))?.display_name || 'משתמש';
+  const submitter = (await getProfile(userId))?.display_name || t('common.user');
   notifyAdmin({
     type: 'new_spot',
     title: 'ספוט חדש ממתין לאישור',
@@ -1920,7 +1921,7 @@ export async function addSpot(spot, userId, profile) {
 export async function approveSpot(spotId) {
   await requireAdminSession();
   const id = String(spotId || '').trim();
-  if (!id) throw new Error('ספוט לא נמצא');
+  if (!id) throw new Error(t('err.spotNotFound'));
 
   if (useCloud()) {
     // Through the Worker: it also notifies the creator (push) and writes the audit log.
@@ -1929,7 +1930,7 @@ export async function approveSpot(spotId) {
 
   const pending = read(LS_PENDING);
   const idx = pending.findIndex((s) => String(s.id) === id);
-  if (idx === -1) throw new Error('הספוט לא נמצא');
+  if (idx === -1) throw new Error(t('err.spotNotFound'));
 
   const [spot] = pending.splice(idx, 1);
   spot.status = 'approved';
@@ -1944,7 +1945,7 @@ export async function approveSpot(spotId) {
 export async function rejectSpot(spotId) {
   await requireAdminSession();
   const id = String(spotId || '').trim();
-  if (!id) throw new Error('ספוט לא נמצא');
+  if (!id) throw new Error(t('err.spotNotFound'));
 
   if (useCloud()) {
     // status 'rejected' (kept for the record) + push to the creator, through the Worker.
@@ -1959,7 +1960,7 @@ export async function rejectSpot(spotId) {
 export async function deleteSpot(spotId) {
   await requireAdminSession();
   const id = String(spotId || '').trim();
-  if (!id) throw new Error('ספוט לא נמצא');
+  if (!id) throw new Error(t('err.spotNotFound'));
 
   persistIdList(LS_DELETED_SPOTS, id);
   write(LS_SPOTS, read(LS_SPOTS).filter((s) => String(s.id) !== id));
@@ -2016,7 +2017,7 @@ export async function getExperiences(spotId) {
     const qs = await getDocs(query(collection(db, 'experiences'), where('spot_id', '==', String(spotId))));
     const rows = rowsOf(qs).sort(byNewest());
     const profiles = await fetchProfilesById(rows.map((r) => r.user_id));
-    return rows.map((r) => ({ ...r, profiles: { display_name: profiles[r.user_id]?.display_name || 'משתמש' } }));
+    return rows.map((r) => ({ ...r, profiles: { display_name: profiles[r.user_id]?.display_name || t('common.user') } }));
   }
 
   const all = read(LS_EXPERIENCES);
@@ -2025,7 +2026,7 @@ export async function getExperiences(spotId) {
     .filter((e) => e.spot_id === spotId)
     .map((e) => ({
       ...e,
-      profiles: users.find((u) => u.id === e.user_id) || { display_name: 'משתמש' },
+      profiles: users.find((u) => u.id === e.user_id) || { display_name: t('common.user') },
     }))
     .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 }
@@ -2059,7 +2060,7 @@ export async function getJumps(userId) {
     const qs = await getDocs(query(collection(db, 'jumps'), where('user_id', '==', String(userId))));
     const rows = rowsOf(qs).sort(byNewest('jumped_at'));
     const spots = rows.length ? await getAllSpots() : [];
-    return rows.map((j) => ({ ...j, spots: { name: spots.find((s) => s.id === j.spot_id)?.name || 'ספוט' } }));
+    return rows.map((j) => ({ ...j, spots: { name: spots.find((s) => s.id === j.spot_id)?.name || t('common.spot') } }));
   }
 
   const all = read(LS_JUMPS);
@@ -2068,7 +2069,7 @@ export async function getJumps(userId) {
     .filter((j) => j.user_id === userId)
     .map((j) => ({
       ...j,
-      spots: spots.find((s) => s.id === j.spot_id) || { name: 'ספוט' },
+      spots: spots.find((s) => s.id === j.spot_id) || { name: t('common.spot') },
     }))
     .sort((a, b) => new Date(b.jumped_at) - new Date(a.jumped_at));
 }
@@ -2114,10 +2115,10 @@ export async function getUserVisits(userId) {
 async function requireUserSession() {
   const session = await getSession();
   if (!session?.user) {
-    throw new Error('צריך להתחבר כדי לבצע פעולה זו');
+    throw new Error(t('auth.required'));
   }
   if (!hasApprovedAccess(session.profile, session.user)) {
-    throw new Error('ממתין לאישור כניסה לאתר');
+    throw new Error(t('wait.title'));
   }
   return session;
 }
@@ -2133,11 +2134,11 @@ export function isCloudSignedIn(session) {
 async function requireCloudUserSession() {
   if (hasCloud) {
     if (!useCloud()) {
-      throw new Error('אין חיבור לשרת. בדקו אינטרנט ונסו שוב');
+      throw new Error(t('err.noServer'));
     }
     const session = await getSession();
     if (!isCloudSignedIn(session)) {
-      throw new Error('צריך להתחבר');
+      throw new Error(t('err.signIn'));
     }
     return session;
   }
@@ -2168,16 +2169,22 @@ function isPermissionWriteError(err) {
   );
 }
 
+/** A message this app produced (any language), not a raw Firebase / network error. */
+function isAppMessage(msg) {
+  return Boolean(msg) && Object.values(STRINGS[readLang()] || {}).includes(msg);
+}
+
 function socialWriteError(err, fallback) {
   const code = String(err?.code || '');
   const msg = String(err?.message || '');
   if (isMissingRelationError(err)) return fallback;
   if (isPermissionWriteError(err)) {
     // Rules / the Worker also refuse accounts that are still waiting for approval.
-    return code === 'unauthenticated' ? 'צריך להתחבר' : VIDEO_ERR.forbidden.replace('להעלות', 'לבצע את הפעולה');
+    return code === 'unauthenticated' ? t('err.signIn') : t('err.forbiddenAction');
   }
   if (isNetworkFetchError(err)) return VIDEO_ERR.network;
-  return /[֐-׿]/.test(msg) ? msg : fallback;
+  // Our own (translated) messages pass through; raw SDK errors get the fallback.
+  return /[\u0590-\u05FF]/.test(msg) || isAppMessage(msg) ? msg : fallback;
 }
 
 function jumpVideoInsertError(err, fallback) {
@@ -2186,8 +2193,8 @@ function jumpVideoInsertError(err, fallback) {
     return VIDEO_ERR.server;
   }
   if (isPermissionWriteError(err)) return VIDEO_ERR.forbidden;
-  if (code === 'upload_missing') return 'העלאת הסרטון לא הושלמה. נסו שוב.';
-  if (code === 'spot_required') return 'נא לתייג ספוט';
+  if (code === 'upload_missing') return t('err.uploadIncomplete');
+  if (code === 'spot_required') return t('err.tagSpot');
   if (isNetworkFetchError(err)) return VIDEO_ERR.network;
   return fallback;
 }
@@ -2218,7 +2225,7 @@ function sessionDisplayName(session) {
   return (
     session?.profile?.display_name ||
     authDisplayName(session?.user) ||
-    'משתמש'
+    t('common.user')
   );
 }
 
@@ -2228,7 +2235,7 @@ function normalizeSpotPost(row) {
     id: row.id,
     spotId: row.spotId || row.spot_id,
     userId: row.userId || row.user_id,
-    displayName: row.displayName || row.display_name || row.profiles?.display_name || 'משתמש',
+    displayName: row.displayName || row.display_name || row.profiles?.display_name || t('common.user'),
     text: row.text || '',
     photo: row.photo || '',
     createdAt: row.createdAt || row.created_at,
@@ -2240,9 +2247,9 @@ function normalizeMeetup(row) {
   return {
     id: row.id,
     spotId: row.spotId || row.spot_id,
-    spotName: row.spotName || row.spot_name || 'ספוט',
+    spotName: row.spotName || row.spot_name || t('common.spot'),
     userId: row.userId || row.user_id,
-    displayName: row.displayName || row.display_name || row.profiles?.display_name || 'משתמש',
+    displayName: row.displayName || row.display_name || row.profiles?.display_name || t('common.user'),
     when: row.when || row.meetup_at,
     note: row.note || '',
     createdAt: row.createdAt || row.created_at,
@@ -2284,7 +2291,7 @@ export async function addSpotPost({ spotId, text = '', photo = '' }) {
   const session = await requireUserSession();
   const trimmed = String(text || '').trim();
   if (!trimmed && !photo) {
-    throw new Error('כתבו כמה מילים או הוסיפו תמונה');
+    throw new Error(t('err.postEmpty'));
   }
 
   const post = {
@@ -2348,7 +2355,7 @@ export async function getMeetups(options = {}) {
 export async function deleteMeetup(meetupId) {
   await requireAdminSession();
   const id = String(meetupId || '').trim();
-  if (!id) throw new Error('המפגש לא נמצא');
+  if (!id) throw new Error(t('err.meetupNotFound'));
 
   persistIdList(LS_DELETED_MEETUPS, id);
   write(
@@ -2373,19 +2380,19 @@ export async function getUpcomingMeetups() {
 
 export async function addMeetup({ spotId, spotName, when, note = '' }) {
   const session = await requireUserSession();
-  if (!spotId) throw new Error('בחרו ספוט');
-  if (!when) throw new Error('בחרו תאריך ושעה');
+  if (!spotId) throw new Error(t('err.chooseSpot'));
+  if (!when) throw new Error(t('err.chooseDateTime'));
 
   const whenDate = new Date(when);
   if (Number.isNaN(whenDate.getTime())) {
-    throw new Error('תאריך לא תקין');
+    throw new Error(t('err.badDate'));
   }
   const whenIso = whenDate.toISOString();
 
   const meetup = {
     id: uid(),
     spotId,
-    spotName: spotName || 'ספוט',
+    spotName: spotName || t('common.spot'),
     userId: session.user.id,
     displayName: sessionDisplayName(session).slice(0, PROFILE_NAME_MAX),
     when: whenIso,
@@ -2424,8 +2431,8 @@ export async function getRecentPublicJumps(limit = 20) {
         id: j.id,
         spotId: j.spot_id,
         userId: j.user_id,
-        displayName: 'משתמש',
-        spotName: spots.find((s) => s.id === j.spot_id)?.name || 'ספוט',
+        displayName: t('common.user'),
+        spotName: spots.find((s) => s.id === j.spot_id)?.name || t('common.spot'),
         height: j.height,
         notes: j.notes || '',
         createdAt: j.jumped_at,
@@ -2440,8 +2447,8 @@ export async function getRecentPublicJumps(limit = 20) {
       id: j.id,
       spotId: j.spot_id,
       userId: j.user_id,
-      displayName: users.find((u) => u.id === j.user_id)?.display_name || 'משתמש',
-      spotName: spots.find((s) => s.id === j.spot_id)?.name || 'ספוט',
+      displayName: users.find((u) => u.id === j.user_id)?.display_name || t('common.user'),
+      spotName: spots.find((s) => s.id === j.spot_id)?.name || t('common.spot'),
       height: j.height,
       notes: j.notes || '',
       createdAt: j.jumped_at,
@@ -2535,17 +2542,15 @@ export function jumpVideoContentType(file) {
   return videoContentType(file);
 }
 
-export const JUMP_VIDEO_TOO_BIG_MSG = 'הסרטון גדול מדי — אפשר להעלות עד 40MB. קצרו את הסרטון ונסו שוב.';
-export const JUMP_VIDEO_BAD_TYPE_MSG = 'סוג הקובץ לא נתמך. אפשר להעלות MP4, MOV, WebM או 3GP.';
 
 function normalizeJumpVideo(row) {
   if (!row) return null;
   return {
     id: row.id,
     userId: row.userId || row.user_id,
-    displayName: row.displayName || row.display_name || 'משתמש',
+    displayName: row.displayName || row.display_name || t('common.user'),
     spotId: row.spotId || row.spot_id,
-    spotName: row.spotName || row.spot_name || 'ספוט',
+    spotName: row.spotName || row.spot_name || t('common.spot'),
     caption: row.caption || '',
     videoUrl: row.videoUrl || row.video_url,
     createdAt: row.createdAt || row.created_at,
@@ -2569,7 +2574,7 @@ function normalizeVideoComment(row) {
     id: row.id,
     videoId: row.videoId || row.video_id,
     userId: row.userId || row.user_id,
-    displayName: row.displayName || row.display_name || 'משתמש',
+    displayName: row.displayName || row.display_name || t('common.user'),
     text: row.text || '',
     createdAt: row.createdAt || row.created_at,
     avatarUrl: profilePhotoFromRow(row) || '',
@@ -2586,9 +2591,9 @@ async function attachCommentProfileAvatars(comments) {
       const profile = byId[comment.userId];
       const avatarUrl = profilePhotoFromRow(profile) || comment.avatarUrl || '';
       const displayName =
-        (profile?.display_name && profile.display_name !== 'משתמש'
+        (profile?.display_name && !isGenericDisplayName(profile.display_name)
           ? profile.display_name
-          : comment.displayName) || 'משתמש';
+          : comment.displayName) || t('common.user');
       return { ...comment, avatarUrl, displayName };
     });
   } catch {
@@ -2632,13 +2637,12 @@ export async function getJumpVideoById(videoId) {
   return rows[0] || null;
 }
 
-const SAVES_UNAVAILABLE_MSG = 'שמירה עדיין לא פעילה. צריך עדכון במסד הנתונים.';
 
 export async function getMySavedJumpVideos(limit = 80) {
-  if (!useCloud()) throw new Error('צריך חיבור כדי לראות שמורים');
+  if (!useCloud()) throw new Error(t('err.offlineSaved'));
   const session = await getSession();
   if (!isCloudSignedIn(session)) {
-    throw new Error('צריך להתחבר כדי לראות שמורים');
+    throw new Error(t('err.signInSaved'));
   }
 
   let rows;
@@ -2646,8 +2650,8 @@ export async function getMySavedJumpVideos(limit = 80) {
     rows = rowsOf(await getDocs(query(collection(db, 'jump_video_saves'),
       where('user_id', '==', session.user.id), orderBy('created_at', 'desc'), qLimit(limit))));
   } catch (err) {
-    if (isMissingRelationError(err)) throw new Error(SAVES_UNAVAILABLE_MSG);
-    throw new Error(socialWriteError(err, 'לא הצלחנו לטעון שמורים'));
+    if (isMissingRelationError(err)) throw new Error(t('err.savesUnavailable'));
+    throw new Error(socialWriteError(err, t('err.loadSaved')));
   }
 
   const ids = [...new Set(rows.map((row) => row.video_id).filter(Boolean))];
@@ -2735,8 +2739,8 @@ export async function decorateReelsVideos(videos, viewerUserId = null) {
 
 export async function toggleJumpVideoLike(videoId) {
   const session = await requireCloudUserSession();
-  if (!useCloud()) throw new Error('צריך חיבור כדי לעשות לייק');
-  if (!videoId) throw new Error('סרטון לא נמצא');
+  if (!useCloud()) throw new Error(t('err.offlineLike'));
+  if (!videoId) throw new Error(t('err.videoNotFound'));
   const ref = doc(db, 'jump_video_likes', `${videoId}_${session.user.id}`);
   try {
     if ((await getDoc(ref)).exists()) {
@@ -2746,14 +2750,14 @@ export async function toggleJumpVideoLike(videoId) {
     await setDoc(ref, { video_id: String(videoId), user_id: session.user.id, created_at: serverTimestamp() });
     return { liked: true };
   } catch (err) {
-    throw new Error(socialWriteError(err, 'הלייק נכשל'));
+    throw new Error(socialWriteError(err, t('err.likeFailed')));
   }
 }
 
 export async function toggleJumpVideoSave(videoId) {
   const session = await requireCloudUserSession();
-  if (!useCloud()) throw new Error('צריך חיבור כדי לשמור');
-  if (!videoId) throw new Error('סרטון לא נמצא');
+  if (!useCloud()) throw new Error(t('err.offlineSave'));
+  if (!videoId) throw new Error(t('err.videoNotFound'));
   const ref = doc(db, 'jump_video_saves', `${videoId}_${session.user.id}`);
   try {
     if ((await getDoc(ref)).exists()) {
@@ -2763,7 +2767,7 @@ export async function toggleJumpVideoSave(videoId) {
     await setDoc(ref, { video_id: String(videoId), user_id: session.user.id, created_at: serverTimestamp() });
     return { saved: true };
   } catch (err) {
-    throw new Error(socialWriteError(err, 'השמירה נכשלה'));
+    throw new Error(socialWriteError(err, t('err.saveFailed')));
   }
 }
 
@@ -2774,7 +2778,7 @@ export async function getJumpVideoComments(videoId) {
   try {
     rows = rowsOf(await getDocs(query(collection(db, 'jump_video_comments'), where('video_id', '==', String(videoId)))));
   } catch (err) {
-    throw new Error(socialWriteError(err, 'לא הצלחנו לטעון תגובות'));
+    throw new Error(socialWriteError(err, t('err.loadComments')));
   }
   rows.sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0));
   const comments = withoutBlockedUsers(rows.map(normalizeVideoComment).filter(Boolean), await getBlockedUserIds());
@@ -2784,15 +2788,15 @@ export async function getJumpVideoComments(videoId) {
 export async function addJumpVideoComment(videoId, text) {
   await requireCloudUserSession();
   const trimmed = String(text || '').trim();
-  if (!trimmed) throw new Error('כתבו תגובה');
-  if (!useCloud()) throw new Error('צריך חיבור כדי להגיב');
-  if (!videoId) throw new Error('סרטון לא נמצא');
+  if (!trimmed) throw new Error(t('err.writeComment'));
+  if (!useCloud()) throw new Error(t('err.offlineComment'));
+  if (!videoId) throw new Error(t('err.videoNotFound'));
   try {
     // Through the Worker: it writes the comment and pushes the reel's owner.
     const row = await callWorkerApi('/api/reels/comment', { video_id: String(videoId), text: trimmed });
     return normalizeVideoComment(row);
   } catch (err) {
-    throw new Error(socialWriteError(err, 'שליחת התגובה נכשלה'));
+    throw new Error(socialWriteError(err, t('err.commentFailed')));
   }
 }
 
@@ -2906,11 +2910,11 @@ async function sanitizeVideoForUpload(file) {
 async function addJumpVideoInner({ spotId, spotName, caption = '', file, onProgress, signal } = {}) {
   file = await sanitizeVideoForUpload(file);
   const session = await requireCloudUserSession();
-  if (!useCloud()) throw new Error('העלאת סרטונים דורשת חיבור.');
-  if (!session.user.id || !session.accessToken) throw new Error('צריך להתחבר');
+  if (!useCloud()) throw new Error(t('err.offlineUpload'));
+  if (!session.user.id || !session.accessToken) throw new Error(t('err.signIn'));
   const resolvedName = String(spotName || '').trim();
   const resolvedId = String(spotId || '').trim() || (resolvedName ? `custom:${resolvedName}` : '');
-  if (!resolvedName && !resolvedId) throw new Error('נא לתייג ספוט');
+  if (!resolvedName && !resolvedId) throw new Error(t('err.tagSpot'));
   const check = validateVideoFile(file, MAX_JUMP_VIDEO_BYTES);
   if (!check.ok) throw new Error(check.error);
 
@@ -2922,9 +2926,9 @@ async function addJumpVideoInner({ spotId, spotName, caption = '', file, onProgr
   } catch (uploadError) {
     if (isUploadCancelled(uploadError)) throw uploadError;
     logJumpPublish('storage-fail', { code: uploadError?.code || uploadError?.statusCode, message: uploadError?.message });
-    if (uploadError?.status === 413 || uploadError?.code === 'too_large') throw new Error(JUMP_VIDEO_TOO_BIG_MSG);
-    if (uploadError?.status === 415 || uploadError?.code === 'bad_type') throw new Error(JUMP_VIDEO_BAD_TYPE_MSG);
-    if (uploadError?.code === 'media_not_configured') throw new Error('העלאת סרטונים עדיין לא פעילה. נסו שוב מאוחר יותר.');
+    if (uploadError?.status === 413 || uploadError?.code === 'too_large') throw new Error(t('err.videoTooBig'));
+    if (uploadError?.status === 415 || uploadError?.code === 'bad_type') throw new Error(t('err.videoBadType'));
+    if (uploadError?.code === 'media_not_configured') throw new Error(t('err.uploadUnavailable'));
     if (isPermissionWriteError(uploadError) || uploadError?.status === 403) throw new Error(VIDEO_ERR.forbidden);
     throw new Error(uploadErrorMessage(uploadError, file.size));
   }
@@ -2950,13 +2954,13 @@ async function addJumpVideoInner({ spotId, spotName, caption = '', file, onProgr
   } catch (err) {
     logJumpPublish('insert-fail', { code: err?.code, message: err?.message });
     await discard();
-    throw new Error(jumpVideoInsertError(err, 'שמירת הסרטון נכשלה'));
+    throw new Error(jumpVideoInsertError(err, t('err.videoSaveFailed')));
   }
 
   const published = normalizeJumpVideo(data);
   if (!published?.id || !published.videoUrl) {
     logJumpPublish('insert-empty');
-    throw new Error('שמירת הסרטון נכשלה');
+    throw new Error(t('err.videoSaveFailed'));
   }
   logJumpPublish('published', { id: published.id });
   return published;
@@ -2971,17 +2975,17 @@ export function canManageJumpVideo(video, session) {
 
 export async function updateJumpVideo(videoId, { caption, spotId, spotName } = {}) {
   const session = await requireCloudUserSession();
-  if (!useCloud()) throw new Error('צריך חיבור כדי לערוך');
-  if (!videoId) throw new Error('סרטון לא נמצא');
+  if (!useCloud()) throw new Error(t('err.offlineEdit'));
+  if (!videoId) throw new Error(t('err.videoNotFound'));
 
   const existing = await getJumpVideoById(videoId);
-  if (!existing) throw new Error('סרטון לא נמצא');
+  if (!existing) throw new Error(t('err.videoNotFound'));
   if (!canManageJumpVideo(existing, session)) {
-    throw new Error('אין הרשאה לערוך את הסרטון');
+    throw new Error(t('err.noEditPermission'));
   }
   const resolvedName = String(spotName || '').trim();
   const resolvedId = String(spotId || '').trim() || (resolvedName ? `custom:${resolvedName}` : '');
-  if (!resolvedName && !resolvedId) throw new Error('נא לתייג ספוט');
+  if (!resolvedName && !resolvedId) throw new Error(t('err.tagSpot'));
 
   const patch = {
     caption: String(caption || '').trim().slice(0, 200),
@@ -2994,25 +2998,25 @@ export async function updateJumpVideo(videoId, { caption, spotId, spotName } = {
     await updateDoc(ref, patch);
     return normalizeJumpVideo(fromDoc(await getDoc(ref)));
   } catch (err) {
-    throw new Error(socialWriteError(err, 'שמירת העריכה נכשלה'));
+    throw new Error(socialWriteError(err, t('err.editSaveFailed')));
   }
 }
 
 export async function deleteJumpVideo(videoId) {
   const session = await requireCloudUserSession();
-  if (!useCloud()) throw new Error('צריך חיבור כדי למחוק');
-  if (!videoId) throw new Error('סרטון לא נמצא');
+  if (!useCloud()) throw new Error(t('err.offlineDelete'));
+  if (!videoId) throw new Error(t('err.videoNotFound'));
 
   const existing = await getJumpVideoById(videoId);
-  if (!existing) throw new Error('סרטון לא נמצא');
+  if (!existing) throw new Error(t('err.videoNotFound'));
   if (!canManageJumpVideo(existing, session)) {
-    throw new Error('אין הרשאה למחוק את הסרטון');
+    throw new Error(t('err.noDeletePermission'));
   }
   try {
     // The Worker removes the reel, its comments/likes/saves and the R2 file.
     await callWorkerApi('/api/reels/delete', { id: String(videoId) });
   } catch (err) {
-    throw new Error(socialWriteError(err, 'מחיקת הסרטון נכשלה'));
+    throw new Error(socialWriteError(err, t('err.videoDeleteFailed')));
   }
   return { id: videoId };
 }
@@ -3022,7 +3026,7 @@ export async function deleteJumpVideo(videoId) {
 async function requireAdminSession() {
   const session = await getSession();
   if (!session || !isAdmin(session.profile, session.user)) {
-    throw new Error('אין הרשאות מנהל');
+    throw new Error(t('err.notAdmin'));
   }
   return session;
 }
@@ -3074,7 +3078,7 @@ export async function updateUserRole(userId, makeAdmin) {
     const users = await getAllUsers();
     const activeAdmins = users.filter((u) => u.is_admin && u.status !== 'disabled' && u.id !== userId);
     if (activeAdmins.length === 0) {
-      throw new Error('לא ניתן להסיר את המנהל האחרון');
+      throw new Error(t('err.lastAdminRemove'));
     }
   }
 
@@ -3090,33 +3094,33 @@ export async function updateUserRole(userId, makeAdmin) {
 
   const users = read(LS_USERS);
   const user = users.find((u) => u.id === userId);
-  if (!user) throw new Error('משתמש לא נמצא');
+  if (!user) throw new Error(t('err.userNotFound'));
   user.is_admin = makeAdmin;
   write(LS_USERS, users);
   await logAudit('USER_ROLE_CHANGED', userId, makeAdmin ? 'promoted to admin' : 'demoted to user');
   return user;
 }
 
-/** Worker admin error codes -> Hebrew. */
+/** Worker admin error codes -> UI text. */
 function adminErrorMessage(err) {
   const code = String(err?.code || '');
   const map = {
-    last_admin: 'לא ניתן להסיר, להשבית או למחוק את המנהל האחרון',
-    cannot_disable_self: 'לא ניתן להשבית את החשבון שלך',
-    cannot_delete_self: 'לא ניתן למחוק את החשבון שלך',
-    user_not_found: 'משתמש לא נמצא',
-    forbidden: 'אין הרשאות מנהל',
-    not_approved: 'אין הרשאות מנהל',
-    network: 'אין חיבור לשרת. בדקו אינטרנט ונסו שוב',
+    last_admin: t('err.lastAdmin'),
+    cannot_disable_self: t('err.cannotDisableSelf'),
+    cannot_delete_self: t('err.cannotDeleteSelf'),
+    user_not_found: t('err.userNotFound'),
+    forbidden: t('err.notAdmin'),
+    not_approved: t('err.notAdmin'),
+    network: t('err.noServer'),
   };
-  return map[code] || (code ? `הפעולה נכשלה (${code})` : 'הפעולה נכשלה');
+  return map[code] || (code ? t('err.actionFailedCode', { code }) : t('err.actionFailed'));
 }
 
 export async function updateUserStatus(userId, status) {
   invalidateSessionCache();
   const session = await requireAdminSession();
   if (userId === session.profile.id && status === 'disabled') {
-    throw new Error('לא ניתן להשבית את החשבון שלך');
+    throw new Error(t('err.cannotDisableSelf'));
   }
 
   if (useCloud()) {
@@ -3131,10 +3135,10 @@ export async function updateUserStatus(userId, status) {
 
   const users = read(LS_USERS);
   const user = users.find((u) => u.id === userId);
-  if (!user) throw new Error('משתמש לא נמצא');
+  if (!user) throw new Error(t('err.userNotFound'));
   if (user.is_admin && status === 'disabled') {
     const activeAdmins = users.filter((u) => u.is_admin && u.status !== 'disabled' && u.id !== userId);
-    if (activeAdmins.length === 0) throw new Error('לא ניתן להשבית את המנהל האחרון');
+    if (activeAdmins.length === 0) throw new Error(t('err.lastAdminDisable'));
   }
   user.status = status;
   write(LS_USERS, users);
@@ -3148,9 +3152,9 @@ export async function updateUserStatus(userId, status) {
 
 export async function deleteUser(userId) {
   const session = await requireAdminSession();
-  if (!userId) throw new Error('משתמש לא נמצא');
+  if (!userId) throw new Error(t('err.userNotFound'));
   if (userId === session.profile.id) {
-    throw new Error('לא ניתן למחוק את החשבון שלך');
+    throw new Error(t('err.cannotDeleteSelf'));
   }
 
   if (useCloud()) {
@@ -3164,13 +3168,13 @@ export async function deleteUser(userId) {
 
   const users = read(LS_USERS);
   const idx = users.findIndex((u) => u.id === userId);
-  if (idx === -1) throw new Error('משתמש לא נמצא');
+  if (idx === -1) throw new Error(t('err.userNotFound'));
   const [removed] = users.splice(idx, 1);
   if (removed?.is_admin) {
     const activeAdmins = users.filter((u) => u.is_admin && u.status !== 'disabled');
     if (activeAdmins.length === 0) {
       users.splice(idx, 0, removed);
-      throw new Error('לא ניתן למחוק את המנהל האחרון');
+      throw new Error(t('err.lastAdminDelete'));
     }
   }
   write(LS_USERS, users);
@@ -3193,14 +3197,14 @@ export async function getInvitations() {
 export async function addInvitation(email) {
   const session = await requireAdminSession();
   const normalized = email.toLowerCase().trim();
-  if (!normalized) throw new Error('נא להזין אימייל');
+  if (!normalized) throw new Error(t('err.enterEmail'));
 
   const alreadyInvited = await isEmailInvited(normalized);
   const users = await getAllUsers();
   if (users.some((u) => (u.email || '').toLowerCase() === normalized)) {
-    throw new Error('משתמש עם אימייל זה כבר קיים');
+    throw new Error(t('err.userExists'));
   }
-  if (alreadyInvited) throw new Error('ההזמנה כבר קיימת');
+  if (alreadyInvited) throw new Error(t('err.inviteExists'));
 
   const invite = {
     id: uid(),
@@ -3263,20 +3267,15 @@ export async function getUserStats(userId) {
   };
 }
 
-export const REGION_LABELS = {
-  north: 'צפון',
-  center: 'מרכז',
-  south: 'דרום',
-};
+// Labels in the current language (read when used).
+function labelMap(prefix, keys) {
+  const out = {};
+  for (const k of keys) Object.defineProperty(out, k, { enumerable: true, get: () => t(`${prefix}.${k}`) });
+  return Object.freeze(out);
+}
 
-export const ACCESSIBILITY_LABELS = {
-  easy: 'קל',
-  medium: 'בינוני',
-  hard: 'קשה',
-};
+export const REGION_LABELS = labelMap('region', ['north', 'center', 'south']);
 
-export const ENTRY_LABELS = {
-  deep: 'כניסה עמוקה',
-  shallow: 'כניסה רדודה',
-  unknown: 'לא ידוע',
-};
+export const ACCESSIBILITY_LABELS = labelMap('access', ['easy', 'medium', 'hard']);
+
+export const ENTRY_LABELS = labelMap('entry', ['deep', 'shallow', 'unknown']);

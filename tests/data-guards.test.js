@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { t } from '../js/i18n.js';
 import {
   spotIdSet, hiddenSpotIdSet, isVisibleSpotRef, filterBySpotVisibility,
   liveDisplayName, liveSpotName, applyLiveNames, findSpotByRef,
@@ -45,7 +46,8 @@ describe('live data over stored copies (bug: old name on reel)', () => {
   it('falls back to stored copy when profile missing or generic', () => {
     expect(liveDisplayName(undefined, 'levperi654')).toBe('levperi654');
     expect(liveDisplayName({ display_name: 'משתמש' }, 'levperi654')).toBe('levperi654');
-    expect(liveDisplayName(null, '')).toBe('משתמש');
+    expect(liveDisplayName({ display_name: 'User' }, 'lev')).toBe('lev');
+    expect(liveDisplayName(null, '')).toBe(t('common.user'));
   });
   it('applyLiveNames maps by userId and keeps unknown users', () => {
     const out = applyLiveNames([{ userId: 'a', displayName: 'old' }, { userId: 'b', displayName: 'kept' }], { a: { display_name: 'new' } });
@@ -55,7 +57,7 @@ describe('live data over stored copies (bug: old name on reel)', () => {
     expect(liveSpotName(all, 'devora', 'שם ישן')).toBe('מפל דבורה');
     expect(liveSpotName(all, 'gone', 'שם שמור')).toBe('שם שמור');
     expect(liveSpotName(all, 'custom:מעיין', 'ספוט')).toBe('מעיין');
-    expect(liveSpotName([], '', '')).toBe('ספוט');
+    expect(liveSpotName([], '', '')).toBe(t('common.spot'));
   });
 });
 
@@ -67,9 +69,9 @@ describe('upload validation (bug class: unclear upload failures)', () => {
     expect(videoContentType(f('a.webm', 'video/webm;codecs=vp9'))).toBe('video/webm');
     expect(videoContentType(f('a.m4v', 'video/x-m4v'))).toBe('video/mp4');
   });
-  it('rejects unsupported types and oversize/empty files with Hebrew reasons', () => {
+  it('rejects unsupported types and oversize/empty files with localized reasons', () => {
     expect(validateVideoFile(f('a.avi', 'video/x-msvideo')).error).toBe(VIDEO_ERR.badType);
-    expect(validateVideoFile(f('a.mp4', 'video/mp4', MAX_VIDEO_BYTES + 1)).error).toMatch(/גדול מדי \(41MB\)/);
+    expect(validateVideoFile(f('a.mp4', 'video/mp4', MAX_VIDEO_BYTES + 1)).error).toBe(t('video.err.tooBig', { mb: 41 }));
     expect(validateVideoFile(f('a.mp4', 'video/mp4', 0)).error).toBe(VIDEO_ERR.empty);
     expect(validateVideoFile(null).ok).toBe(false);
     expect(validateVideoFile(f('a.mp4', 'video/mp4')).ok).toBe(true);

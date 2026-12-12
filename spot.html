@@ -195,7 +195,7 @@
                   ${item.type === 'video' ? `
                     <video class="spot-slider-video" src="${escapeHtml(item.src)}" playsinline webkit-playsinline muted defaultMuted loop preload="${i === 0 ? 'auto' : 'metadata'}"></video>
                     <span class="spot-media-badge">${t('common.video')}</span>
-                    ${item.reelId ? `<a class="spot-reel-open" href="reels.html?v=${encodeURIComponent(item.reelId)}">▶ צפייה ברילס</a>` : ''}
+                    ${item.reelId ? `<a class="spot-reel-open" href="reels.html?v=${encodeURIComponent(item.reelId)}">▶ ${t('pages.spot.watchReel')}</a>` : ''}
                   ` : `
                     <img src="${escapeHtml(item.src)}" alt="${escapeHtml(displaySpotName(spot))}${item.caption ? ` — ${escapeHtml(item.caption)}` : (multi ? ` — ${i + 1}` : '')}" class="spot-slider-img" ${i === 0 ? '' : 'loading="lazy"'} />
                   `}
@@ -507,7 +507,7 @@
             photo = await compressImageFile(file);
           } catch (err) {
             if (msg) msg.innerHTML = `<p class="form-error">${escapeHtml(err.message || t('spot.imgBig'))}</p>`;
-            else alert(err.message || 'התמונה גדולה מדי');
+            else alert(err.message || t('spot.imgBig'));
             return;
           }
         }
@@ -517,7 +517,7 @@
           renderSpot();
         } catch (err) {
           if (msg) msg.innerHTML = `<p class="form-error">${escapeHtml(err.message || t('spot.postFail'))}</p>`;
-          else alert(err.message || 'הפרסום נכשל');
+          else alert(err.message || t('spot.postFail'));
         } finally {
           if (submitBtn) submitBtn.disabled = false;
         }

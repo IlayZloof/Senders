@@ -31,6 +31,8 @@ const INFO_NAV = [
   { href: 'terms.html', labelKey: 'nav.terms', legal: 'terms' },
   { href: 'privacy.html', labelKey: 'nav.privacy', legal: 'privacy' },
   { href: CONTACT_HREF, labelKey: 'nav.contact' },
+  // Signed-in only (not on login / waiting / the public legal pages): language + account deletion.
+  { href: 'edit-profile.html#settings', labelKey: 'nav.settings', signedIn: true },
 ];
 
 const ICON_HOME = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1v-9.5z"/></svg>';
@@ -494,7 +496,7 @@ function ensureInfoNavLinks() {
   links.className = 'nav-links nav-links-info';
   links.setAttribute('aria-label', t('nav.info'));
   const lang = readLang();
-  links.innerHTML = `${INFO_NAV.map((item) => {
+  links.innerHTML = `${INFO_NAV.filter((item) => !item.signedIn || !isAccessOpenPage()).map((item) => {
     const hrefFile = item.href.split('/').pop().toLowerCase();
     const active = Boolean(hrefFile && !item.href.startsWith('mailto:') && !item.href.startsWith('http') && file === hrefFile);
     const href = item.legal ? legalHref(item.legal) : item.href;

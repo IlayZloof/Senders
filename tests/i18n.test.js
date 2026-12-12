@@ -92,7 +92,7 @@ function files(dir, ext) {
   });
 }
 const HTML = [...files('.', '.html'), ...files('en', '.html')];
-const JS = [...files('js', '.js'), ...files('js/native', '.js')].filter((f) => !f.endsWith('i18n.js'));
+const JS = [...files('js', '.js'), ...files('js/native', '.js')].filter((f) => !/i18n(-\w+)?\.js$/.test(f));
 const ATTR_RE = /data-i18n(?:-html|-placeholder|-aria|-title|-content)?="([^"$]+)"/g;
 const T_RE = /\bt\(\s*'([a-zA-Z0-9_.-]+)'/g;
 

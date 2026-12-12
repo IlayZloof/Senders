@@ -121,7 +121,7 @@ export function bindAvatarCrop(root) {
       const width = source.naturalWidth || source.width;
       const height = source.naturalHeight || source.height;
       if (!width || !height) {
-        reject(new Error('לא הצלחנו לקרוא את התמונה'));
+        reject(new Error(t('image.err.read')));
         return;
       }
       const maxEdge = 1600;
@@ -131,7 +131,7 @@ export function bindAvatarCrop(root) {
       canvas.height = Math.max(1, Math.round(height * shrink));
       const ctx = canvas.getContext('2d');
       if (!ctx) {
-        reject(new Error('הדפדפן לא תומך בדחיסת תמונה'));
+        reject(new Error(t('image.err.noCompress')));
         return;
       }
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
@@ -141,7 +141,7 @@ export function bindAvatarCrop(root) {
       const finish = () => resolve(imgEl);
       imgEl.addEventListener('load', finish, { once: true });
       imgEl.addEventListener('error', () => {
-        reject(new Error('לא הצלחנו לקרוא את התמונה'));
+        reject(new Error(t('image.err.read')));
       }, { once: true });
       imgEl.src = canvas.toDataURL('image/jpeg', 0.92);
     });

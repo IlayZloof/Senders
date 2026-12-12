@@ -111,32 +111,32 @@
           </div>
 
           <div class="admin-section">
-            <h2>🔔 התראות <span class="admin-count" id="notifCount"></span></h2>
+            <h2><span data-i18n="admin.notifs">🔔 התראות</span> <span class="admin-count" id="notifCount"></span></h2>
             <div id="notificationsList"></div>
           </div>
 
           <div class="admin-section">
-            <h2>⏳ ספוטים ממתינים לאישור</h2>
+            <h2 data-i18n="admin.pending">⏳ ספוטים ממתינים לאישור</h2>
             <div id="pendingList"></div>
           </div>
 
           <div class="admin-section">
-            <h2>ספוטים מוסתרים <span class="admin-count" id="hiddenSpotCount"></span></h2>
-            <p class="page-desc">טיוטות שרק מנהל רואה במפה (סגול). לא כולל ספוטים ציבוריים. מחיקה מסירה מהמפה, מהפיד ומדף הספוט.</p>
+            <h2><span data-i18n="admin.live">ספוטים מוסתרים</span> <span class="admin-count" id="hiddenSpotCount"></span></h2>
+            <p class="page-desc" data-i18n="admin.liveDesc">טיוטות שרק מנהל רואה במפה (סגול). לא כולל ספוטים ציבוריים. מחיקה מסירה מהמפה, מהפיד ומדף הספוט.</p>
             <div class="users-toolbar">
-              <input type="search" id="adminSpotSearch" placeholder="חיפוש ספוט מוסתר..." />
+              <input type="search" id="adminSpotSearch" placeholder="חיפוש ספוט מוסתר..." data-i18n-placeholder="pages.admin.searchHidden" />
             </div>
             <div id="hiddenSpotList"></div>
           </div>
 
           <div class="admin-section">
-            <h2>📅 מפגשים <span class="admin-count" id="meetupAdminCount"></span></h2>
-            <p class="page-desc">מחיקת מפגש מהקהילה.</p>
+            <h2><span data-i18n="admin.meets">📅 מפגשים</span> <span class="admin-count" id="meetupAdminCount"></span></h2>
+            <p class="page-desc" data-i18n="admin.meetsDesc">מחיקת מפגש מהקהילה.</p>
             <div id="meetupAdminList"></div>
           </div>
 
           <div class="admin-section">
-            <h2>📋 פעילות אחרונה</h2>
+            <h2 data-i18n="admin.recent">📋 פעילות אחרונה</h2>
             <div id="recentList"></div>
           </div>
         </div>
@@ -148,7 +148,7 @@
     <div class="admin-spot-dialog-card">
       <div class="admin-spot-dialog-head">
         <h3 id="pendingSpotDialogTitle"></h3>
-        <button type="button" class="btn btn-ghost btn-sm" id="pendingSpotDialogClose" aria-label="סגירה">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="pendingSpotDialogClose" aria-label="סגירה" data-i18n-aria="common.close">✕</button>
       </div>
       <div class="admin-spot-dialog-body" id="pendingSpotDialogBody"></div>
       <div class="admin-spot-dialog-actions">
@@ -325,13 +325,13 @@
         btn.addEventListener('click', async (e) => {
           const card = e.target.closest('.admin-pending-card');
           const id = card?.dataset.id;
-          const name = card?.querySelector('strong')?.textContent || 'הספוט';
-          if (!id || !confirm(`למחוק את הספוט "${name}"?\nהוא ייעלם מהמפה, מהפיד ומדף הספוט.`)) return;
+          const name = card?.querySelector('strong')?.textContent || t('pages.admin.theSpot');
+          if (!id || !confirm(t('pages.admin.deleteSpotConfirm', { name }))) return;
           try {
             await deleteSpot(id);
             await renderAdmin();
           } catch (err) {
-            alert(err.message || 'המחיקה נכשלה');
+            alert(err.message || t('pages.admin.deleteFail'));
           }
         });
       });
@@ -368,14 +368,14 @@
         ]);
       } catch (err) {
         document.getElementById('pendingList').innerHTML =
-          `<p class="admin-empty">${escapeHtml(err.message || 'שגיאה בטעינת הספוטים הממתינים')}</p>`;
+          `<p class="admin-empty">${escapeHtml(err.message || t('pages.admin.pendingLoadErr'))}</p>`;
         return;
       }
 
       document.getElementById('adminStats').innerHTML = `
-        <div class="stat-card"><span class="num">${allSpots.length}</span><span class="label">ספוטים פעילים</span></div>
-        <div class="stat-card"><span class="num">${pending.length}</span><span class="label">ספוטים ממתינים</span></div>
-        <div class="stat-card"><span class="num">${notifications.filter(n => !n.read).length}</span><span class="label">התראות חדשות</span></div>
+        <div class="stat-card"><span class="num">${allSpots.length}</span><span class="label">${t('pages.admin.statActive')}</span></div>
+        <div class="stat-card"><span class="num">${pending.length}</span><span class="label">${t('pages.admin.statPending')}</span></div>
+        <div class="stat-card"><span class="num">${notifications.filter(n => !n.read).length}</span><span class="label">${t('pages.admin.statNotifs')}</span></div>
       `;
 
       document.getElementById('notifCount').textContent = notifications.length ? `(${notifications.length})` : '';
@@ -463,13 +463,13 @@
         btn.addEventListener('click', async (e) => {
           const card = e.target.closest('.admin-pending-card');
           const id = card?.dataset.id;
-          const name = card?.querySelector('strong')?.textContent || 'המפגש';
-          if (!id || !confirm(`למחוק את המפגש ב${name}?\nהוא ייעלם מרשימת המפגשים.`)) return;
+          const name = card?.querySelector('strong')?.textContent || t('pages.admin.theMeetup');
+          if (!id || !confirm(t('pages.admin.deleteMeetupConfirm', { name }))) return;
           try {
             await deleteMeetup(id);
             await renderAdmin();
           } catch (err) {
-            alert(err.message || 'המחיקה נכשלה');
+            alert(err.message || t('pages.admin.deleteFail'));
           }
         });
       });

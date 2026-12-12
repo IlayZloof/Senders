@@ -53,7 +53,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
   <meta name="robots" content="noindex, nofollow, noarchive" />
-  <title>ממתין לאישור — Senders</title>
+  <title data-i18n="meta.title.waiting">ממתין לאישור — Senders</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
@@ -88,7 +88,6 @@
           <h1 class="page-title" data-i18n="wait.title">ממתין לאישור כניסה לאתר</h1>
           <p class="page-desc" data-i18n="wait.lead">קיבלנו את הבקשה. ברגע שהחשבון יופעל אפשר להיכנס.</p>
           <button type="button" class="btn btn-ghost" id="waitLogout" data-i18n="wait.logout">התנתקות</button>
-          <div id="accountDeleteMount"></div>
         </div>
       </div>
     </section>
@@ -96,18 +95,10 @@
 
   <script type="module">
     import { initNav } from './js/ui.js';
-    import { getSession, signOut, hasApprovedAccess, isWaitingAccess, isAdmin } from './js/store.js';
-    import { mountAccountDelete } from './js/account-delete.js';
+    import { getSession, signOut, hasApprovedAccess, isWaitingAccess, isAdmin, recheckApproval } from './js/store.js';
 
+    // Waiting screen: the message and sign-out only (account deletion is in Edit profile → Settings).
     initNav();
-    // Accounts waiting for approval can delete themselves too (App Store 5.1.1(v)).
-    let deleting = false;
-    mountAccountDelete(document.getElementById('accountDeleteMount'), {
-      onDeleted: () => {
-        deleting = true;
-        setTimeout(() => window.location.replace('login.html'), 1200);
-      },
-    });
 
     function routeFromSession(session) {
       if (!session) {
@@ -123,11 +114,19 @@
       }
     }
 
-    function check() {
-      if (deleting) return;
-      getSession().then(routeFromSession).catch(() => {
+    let checking = false;
+    async function check() {
+      if (checking) return;
+      checking = true;
+      try {
+        // Owners: refresh the token (email just verified?) so the session can approve them.
+        await recheckApproval();
+        routeFromSession(await getSession());
+      } catch {
         window.location.replace('login.html');
-      });
+      } finally {
+        checking = false;
+      }
     }
 
     check();

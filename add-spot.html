@@ -571,7 +571,7 @@
           window.location.href = `spot.html?id=${result.spot.id}`;
         }
       } catch (err) {
-        formError.textContent = err.message || 'שגיאה בשמירה';
+        formError.textContent = err.message || t('pages.add.saveErr');
         formError.hidden = false;
       }
     });

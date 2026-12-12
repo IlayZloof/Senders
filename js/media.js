@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 const MAX_EDGE = 1200;
 const JPEG_QUALITY = 0.8;
 const MAX_DATA_URL_CHARS = 350000;
@@ -13,7 +15,7 @@ function loadImage(file) {
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error('לא הצלחנו לקרוא את התמונה'));
+      reject(new Error(t('image.err.read')));
     };
     img.src = url;
   });
@@ -26,12 +28,12 @@ function imageSize(img) {
 }
 
 export async function loadImageFromFile(file) {
-  if (!file) throw new Error('נא לבחור קובץ תמונה');
+  if (!file) throw new Error(t('image.err.choose'));
   if (file.type && !file.type.startsWith('image/')) {
-    throw new Error('נא לבחור קובץ תמונה');
+    throw new Error(t('image.err.choose'));
   }
   if (file.size > 12 * 1024 * 1024) {
-    throw new Error('התמונה גדולה מדי. נסו קובץ קטן יותר (עד 12MB).');
+    throw new Error(t('image.err.tooBig'));
   }
   if (typeof createImageBitmap === 'function') {
     try {
@@ -50,10 +52,10 @@ export async function loadImageFromFile(file) {
  */
 export function exportCircleCrop(img, { tx = 0, ty = 0, scale, viewSize, outSize = AVATAR_OUT } = {}) {
   const { width, height } = imageSize(img);
-  if (!width || !height) throw new Error('לא הצלחנו לקרוא את התמונה');
+  if (!width || !height) throw new Error(t('image.err.read'));
   const view = Math.max(1, Number(viewSize) || 86);
   const displayScale = Number(scale);
-  if (!displayScale || displayScale <= 0) throw new Error('לא הצלחנו לקרוא את התמונה');
+  if (!displayScale || displayScale <= 0) throw new Error(t('image.err.read'));
 
   const ox = view / 2 + Number(tx || 0) - (width * displayScale) / 2;
   const oy = view / 2 + Number(ty || 0) - (height * displayScale) / 2;
@@ -67,7 +69,7 @@ export function exportCircleCrop(img, { tx = 0, ty = 0, scale, viewSize, outSize
   canvas.width = edge;
   canvas.height = edge;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('הדפדפן לא תומך בדחיסת תמונה');
+  if (!ctx) throw new Error(t('image.err.noCompress'));
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, edge, edge);
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, edge, edge);
@@ -87,7 +89,7 @@ export function exportCircleCrop(img, { tx = 0, ty = 0, scale, viewSize, outSize
     dataUrl = canvasToJpeg(canvas, 0.7);
   }
   if (dataUrl.length > MAX_DATA_URL_CHARS) {
-    throw new Error('התמונה גדולה מדי גם אחרי דחיסה. נסו תמונה אחרת, או פרסמו בלי תמונה.');
+    throw new Error(t('image.err.tooBigAfter'));
   }
   return dataUrl;
 }
@@ -103,17 +105,17 @@ function canvasToJpeg(canvas, quality) {
 export async function compressImageFile(file) {
   if (!file) return '';
   if (!file.type || !file.type.startsWith('image/')) {
-    throw new Error('נא לבחור קובץ תמונה');
+    throw new Error(t('image.err.choose'));
   }
   if (file.size > 12 * 1024 * 1024) {
-    throw new Error('התמונה גדולה מדי. נסו קובץ קטן יותר (עד 12MB).');
+    throw new Error(t('image.err.tooBig'));
   }
 
   const img = await loadImage(file);
   let width = img.naturalWidth || img.width;
   let height = img.naturalHeight || img.height;
   if (!width || !height) {
-    throw new Error('לא הצלחנו לקרוא את התמונה');
+    throw new Error(t('image.err.read'));
   }
 
   const scale = Math.min(1, MAX_EDGE / Math.max(width, height));
@@ -124,7 +126,7 @@ export async function compressImageFile(file) {
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('הדפדפן לא תומך בדחיסת תמונה');
+  if (!ctx) throw new Error(t('image.err.noCompress'));
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, width, height);
   ctx.drawImage(img, 0, 0, width, height);
@@ -147,7 +149,7 @@ export async function compressImageFile(file) {
   }
 
   if (dataUrl.length > MAX_DATA_URL_CHARS) {
-    throw new Error('התמונה גדולה מדי גם אחרי דחיסה. נסו תמונה אחרת, או פרסמו בלי תמונה.');
+    throw new Error(t('image.err.tooBigAfter'));
   }
 
   return dataUrl;

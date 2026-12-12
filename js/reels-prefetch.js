@@ -1,4 +1,5 @@
 import { getJumpVideos } from './store.js';
+import { isGenericDisplayName } from './data-guards.js';
 
 export const REELS_PLAYLIST_KEY = 'senders-reels-playlist-v1';
 export const REELS_MEDIA_CACHE = 'senders-reels-media';
@@ -234,7 +235,7 @@ export async function prefetchReelsShellAndFeed() {
         commentCount: video.commentCount ?? prev.commentCount,
         liked: video.liked ?? prev.liked,
         saved: video.saved ?? prev.saved,
-        displayName: video.displayName && video.displayName !== 'משתמש' ? video.displayName : prev.displayName || video.displayName,
+        displayName: video.displayName && !isGenericDisplayName(video.displayName) ? video.displayName : prev.displayName || video.displayName,
       };
     });
     writeCachedReelsPlaylist(videos);

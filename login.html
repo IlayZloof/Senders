@@ -129,7 +129,7 @@
 
           <div id="authResolving" class="auth-resolving" hidden role="status" aria-live="polite">
             <div class="auth-resolving-spinner" aria-hidden="true"></div>
-            <p id="authResolvingLabel">מתחבר…</p>
+            <p id="authResolvingLabel" data-i18n="login.resolving">מתחבר…</p>
           </div>
 
           <div id="authMain">
@@ -166,7 +166,7 @@
                 </div>
                 <a href="#forgot" class="auth-forgot-link" id="forgotLink" data-i18n="login.forgot">שכחתי סיסמה?</a>
               </div>
-              <button type="submit" class="btn btn-primary btn-full" id="submitBtn">התחברות</button>
+              <button type="submit" class="btn btn-primary btn-full" id="submitBtn" data-i18n="login.tab.login">התחברות</button>
             </form>
           </div>
 
@@ -261,7 +261,7 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'password-toggle';
-        btn.setAttribute('aria-label', 'הצג סיסמה');
+        btn.setAttribute('aria-label', t('login.showPass'));
         btn.setAttribute('aria-pressed', 'false');
         btn.innerHTML = eye + eyeOff;
         wrap.appendChild(btn);
@@ -277,35 +277,36 @@
 
     initPasswordToggles();
 
-    // Firebase Auth error codes (auth/...) -> Hebrew.
-    const FIREBASE_AUTH_ERRORS = {
-      'auth/invalid-credential': 'אימייל או סיסמה שגויים',
-      'auth/invalid-login-credentials': 'אימייל או סיסמה שגויים',
-      'auth/wrong-password': 'אימייל או סיסמה שגויים',
-      'auth/user-not-found': 'אימייל או סיסמה שגויים',
-      'auth/email-already-in-use': 'כתובת האימייל כבר רשומה. התחברו או אפסו סיסמה.',
-      'auth/account-exists-with-different-credential': 'כתובת האימייל כבר רשומה בדרך התחברות אחרת. התחברו כמו בפעם הקודמת.',
-      'auth/weak-password': 'הסיסמה חלשה מדי. בחרו סיסמה ארוכה יותר',
-      'auth/password-does-not-meet-requirements': 'הסיסמה חלשה מדי. בחרו סיסמה ארוכה יותר',
-      'auth/invalid-email': 'כתובת האימייל אינה תקינה',
-      'auth/missing-password': 'נא להזין סיסמה',
-      'auth/too-many-requests': 'נשלחו יותר מדי בקשות. נסו שוב בעוד כמה דקות',
-      'auth/network-request-failed': 'לא מצליחים להתחבר לשרת. נסו שוב או השתמשו במצב מקומי',
-      'auth/user-disabled': 'החשבון הושבת. פנו למנהל.',
-      'auth/operation-not-allowed': 'שיטת ההתחברות הזו עדיין לא פעילה ב-Firebase (Authentication → Sign-in method).',
-      'auth/expired-action-code': 'קישור האיפוס פג או אינו תקין. בקשו קישור חדש',
-      'auth/invalid-action-code': 'קישור האיפוס פג או אינו תקין. בקשו קישור חדש',
-      'auth/popup-blocked': 'הדפדפן חסם את חלון ההתחברות. אפשרו חלונות קופצים ונסו שוב.',
-      'auth/unauthorized-domain': 'הדומיין הזה לא מורשה להתחברות. יש להוסיף אותו ב-Firebase → Authentication → Authorized domains.',
-      'auth/requires-recent-login': 'מסיבות אבטחה צריך להתחבר מחדש ואז לנסות שוב',
-    };
+    // Firebase Auth error codes (auth/...) -> UI text (i18n).
+    const FIREBASE_AUTH_ERRORS = () => ({
+      'auth/invalid-credential': t('login.err.invalidCreds'),
+      'auth/invalid-login-credentials': t('login.err.invalidCreds'),
+      'auth/wrong-password': t('login.err.invalidCreds'),
+      'auth/user-not-found': t('login.err.invalidCreds'),
+      'auth/email-already-in-use': t('login.err.emailInUse'),
+      'auth/account-exists-with-different-credential': t('login.err.otherCredential'),
+      'auth/weak-password': t('login.err.weakPassword'),
+      'auth/password-does-not-meet-requirements': t('login.err.weakPassword'),
+      'auth/invalid-email': t('login.err.invalidEmail'),
+      'auth/missing-password': t('login.err.missingPassword'),
+      'auth/too-many-requests': t('login.err.tooMany'),
+      'auth/network-request-failed': t('login.err.network'),
+      'auth/user-disabled': t('login.err.disabled'),
+      'auth/operation-not-allowed': t('login.err.opNotAllowed'),
+      'auth/expired-action-code': t('login.err.resetExpired'),
+      'auth/invalid-action-code': t('login.err.resetExpired'),
+      'auth/popup-blocked': t('login.err.popupBlocked'),
+      'auth/unauthorized-domain': t('login.err.unauthorizedDomain'),
+      'auth/requires-recent-login': t('login.err.recentLogin'),
+    });
 
     function formatAuthError(err) {
       const raw = err?.message || err?.error_description || '';
       const msg = raw.toLowerCase();
       const name = String(err?.name || '');
       const fbCode = String(err?.code || '');
-      if (FIREBASE_AUTH_ERRORS[fbCode]) return FIREBASE_AUTH_ERRORS[fbCode];
+      const known = FIREBASE_AUTH_ERRORS()[fbCode];
+      if (known) return known;
       if (
         name === 'AuthRetryableFetchError' ||
         (name === 'TypeError' && (msg.includes('fetch') || msg.includes('network'))) ||
@@ -316,10 +317,10 @@
         msg.includes('err_name_not_resolved') ||
         msg.includes('err_internet_disconnected')
       ) {
-        return 'לא מצליחים להתחבר לשרת. נסו שוב או השתמשו במצב מקומי';
+        return t('login.err.network');
       }
       if (msg.includes('email logins are disabled')) {
-        return 'התחברות באימייל וסיסמה כבויה. השתמשו ב-Google.';
+        return t('login.err.emailLoginOff');
       }
       if (
         msg.includes('user already registered') ||
@@ -331,34 +332,34 @@
         String(err?.code || '').toLowerCase() === 'user_already_exists' ||
         String(err?.code || '').toLowerCase() === 'email_exists'
       ) {
-        return 'כתובת האימייל כבר רשומה. התחברו או אפסו סיסמה.';
+        return t('login.err.emailInUse');
       }
       if (msg.includes('invalid login credentials')) {
-        return 'אימייל או סיסמה שגויים';
+        return t('login.err.invalidCreds');
       }
       if (msg.includes('email not confirmed')) {
-        return 'נא לאמת את כתובת האימייל לפני ההתחברות';
+        return t('login.err.emailNotConfirmed');
       }
       if (msg.includes('user not found') || msg.includes('user_not_found')) {
-        return 'אם האימייל קיים, נשלח קישור לאיפוס';
+        return t('login.err.resetMaybeSent');
       }
       if (msg.includes('rate limit') || msg.includes('too many requests') || msg.includes('over_email_send_rate_limit')) {
-        return 'נשלחו יותר מדי בקשות. נסו שוב בעוד כמה דקות';
+        return t('login.err.tooMany');
       }
       if (msg.includes('same password') || msg.includes('should be different') || msg.includes('same_password')) {
-        return 'הסיסמה החדשה חייבת להיות שונה מהקודמת';
+        return t('login.err.samePassword');
       }
       if (msg.includes('password should be') || msg.includes('weak password') || msg.includes('password is known')) {
-        return 'הסיסמה חלשה מדי. בחרו סיסמה ארוכה יותר';
+        return t('login.err.weakPassword');
       }
       if (msg.includes('expired') || msg.includes('invalid token') || msg.includes('otp_expired') || msg.includes('email link is invalid')) {
-        return 'קישור האיפוס פג או אינו תקין. בקשו קישור חדש';
+        return t('login.err.resetExpired');
       }
       if (msg.includes('auth session missing') || msg.includes('session missing')) {
-        return 'אין סשן פעיל לאיפוס. בקשו קישור חדש לאימייל';
+        return t('login.err.noRecoverySession');
       }
       if (msg.includes('for security purposes')) {
-        return 'מסיבות אבטחה אפשר לבקש קישור חדש רק אחרי כמה שניות';
+        return t('login.err.securityWait');
       }
       if (
         msg.includes('unsupported provider') ||
@@ -366,13 +367,13 @@
         msg.includes('validation_failed') ||
         msg.includes('provider not enabled')
       ) {
-        return 'התחברות עם Google עדיין לא פעילה. נסו שוב מאוחר יותר.';
+        return t('login.err.googleOff');
       }
       if (msg.includes('unable to validate email') || msg.includes('invalid email')) {
-        return 'כתובת האימייל אינה תקינה';
+        return t('login.err.invalidEmail');
       }
       if (/[\u0590-\u05FF]/.test(raw)) return raw;
-      return raw || 'שגיאה, נסו שוב';
+      return raw || t('login.err.generic');
     }
 
     function getAuthUrlParams() {
@@ -501,7 +502,7 @@
     const authResolvingLabel = document.getElementById('authResolvingLabel');
     let authResolved = false;
 
-    function setAuthResolving(on, label = 'מתחבר…') {
+    function setAuthResolving(on, label = t('login.resolving')) {
       if (authResolvingLabel && label) authResolvingLabel.textContent = label;
       if (authResolving) authResolving.hidden = !on;
       authCard?.classList.toggle('is-resolving', Boolean(on));
@@ -516,7 +517,7 @@
     function goAfterAuth() {
       if (authResolved) return;
       authResolved = true;
-      setAuthResolving(true, 'מתחבר…');
+      setAuthResolving(true, t('login.resolving'));
       getSession().then((session) => {
         if (isWaitingAccess(session?.profile, session?.user)) {
           window.location.replace('waiting.html');
@@ -571,7 +572,7 @@
     }
 
     if (hasAuthCallback && cloudOn && view !== 'recovery') {
-      setAuthResolving(true, 'מתחבר…');
+      setAuthResolving(true, t('login.resolving'));
       waitForSession().then((s) => {
         if (s?.user) {
           goAfterAuth();
@@ -580,7 +581,7 @@
         // Exchange failed or timed out — show the form once, never loop.
         setAuthResolving(false);
         showView('auth');
-        showMessage(formError, 'ההתחברות לא הושלמה. נסו שוב עם Google.');
+        showMessage(formError, t('login.err.googleIncomplete'));
       });
     } else {
       getSession().then((s) => {
@@ -677,13 +678,13 @@
       try {
         if (cloudOn) {
           await requestPasswordReset(email);
-          showMessage(formInfo, 'אם האימייל קיים במערכת, שלחנו קישור לאיפוס סיסמה. בדקו את תיבת הדואר.');
+          showMessage(formInfo, t('login.resetSent'));
         } else {
           const password = String(fd.get('newPassword') || '');
           const confirm = String(fd.get('confirmPassword') || '');
-          if (password !== confirm) throw new Error('הסיסמאות אינן תואמות');
+          if (password !== confirm) throw new Error(t('login.err.passMismatch'));
           await resetLocalPassword(email, password);
-          showMessage(formInfo, 'אם האימייל קיים, הסיסמה עודכנה');
+          showMessage(formInfo, t('login.localPassUpdated'));
         }
       } catch (err) {
         showMessage(formError, formatAuthError(err));
@@ -698,17 +699,17 @@
       const password = String(fd.get('newPassword') || '');
       const confirm = String(fd.get('confirmPassword') || '');
       try {
-        if (password !== confirm) throw new Error('הסיסמאות אינן תואמות');
+        if (password !== confirm) throw new Error(t('login.err.passMismatch'));
         await updatePassword(password, resetCode);
         window.history.replaceState({}, document.title, window.location.pathname);
         if (resetCode) {
           // Firebase does not sign in after a reset: back to the login form with a note.
           showView('auth');
           setMode('login');
-          showMessage(formInfo, 'הסיסמה עודכנה. התחברו עם הסיסמה החדשה.');
+          showMessage(formInfo, t('login.passUpdatedLogin'));
           return;
         }
-        showMessage(formInfo, 'הסיסמה עודכנה. מעבירים אתכם…');
+        showMessage(formInfo, t('login.passUpdatedRedirect'));
         goAfterAuth();
       } catch (err) {
         showMessage(formError, formatAuthError(err));

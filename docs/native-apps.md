@@ -90,6 +90,10 @@ Field names stay snake_case, like the old Supabase columns. Timestamps are writt
 
 - New accounts are `pending`. They only see `waiting.html` until an admin approves them; "approved" = `status == 'active'`.
 - `OWNER_EMAILS` (Worker var, verified email) are always `superadmin`.
+- Auto-approved owners (`js/owners.js` = `isOwnerEmail()` in `firestore.rules` = Worker `AUTO_APPROVE_EMAILS`;
+  `tests/owners.test.js` keeps the lists equal): with a verified email the app creates their profile `active`, or
+  flips their own `pending` profile to `active` (status only; rules allow nothing else). Works without the Worker.
+  The admin role stays server-only.
 - The admin role exists only in `private/authority`. `profiles.is_admin` is a display mirror that only the Worker writes.
 
 Indexes: `firestore.indexes.json` (`jump_videos` and `jump_video_saves` by `user_id` + `created_at desc`).
@@ -233,7 +237,9 @@ Done in both projects: Email/Password, Google and Apple enabled; web + iOS clien
 
 ## Account deletion (App Store 5.1.1(v), Google Play)
 
-- In the app: Profile → Edit profile → *Delete account*, or the waiting screen. The user types מחק/DELETE.
+- In the app: Edit profile → *Settings* → *Delete account* (also in the ☰ menu: Settings), confirmation dialog where
+  the user types מחק/DELETE. The waiting screen only shows the message and sign-out; pending accounts use the
+  public delete-account page.
 - Apple accounts on iOS are first re-authenticated with Apple. The authorization code is revoked with
   `revokeAccessToken` (the same as Freestyle), so the app disappears from the user's Apple ID settings.
 - Worker `POST /api/account/delete` (`server/account.js` `deleteUserData`):
@@ -454,6 +460,7 @@ GitHub secrets that **exist** today (Dec 2026): `ANDROID_KEYSTORE_BASE64`, `ANDR
 | `APNS_KEY_ID` = `MWRK5JWLRC`, `APNS_TEAM_ID` = `6JUBUYK73K`, `APNS_KEY_P8` | Direct APNs from the Worker | Apple Developer → Keys. **The `.p8` is held by DA** | Worker secrets | Missing (`.p8`). APNs itself is configured in both Firebase projects |
 | `FIREBASE_PROJECT_ID` | `senders-aviz` (prod), `senders-aviz-dev` (`env.dev`) | — | `wrangler.jsonc` vars | **Set** |
 | `OWNER_EMAILS` | Always-superadmin emails | — | `wrangler.jsonc` vars | Set |
+| `AUTO_APPROVE_EMAILS` | Verified emails approved at sign-up (not admin) | — | `wrangler.jsonc` vars | Set |
 | `MEDIA` → `senders-media-prod` / `senders-media-dev` | R2 bucket bindings | Cloudflare R2 | `wrangler.jsonc` | **Buckets not created** (`wrangler r2 bucket create …`) |
 | `MEDIA_PUBLIC_BASE`, `ALLOWED_ORIGINS`, `APNS_SANDBOX` | Optional Worker vars | — | `wrangler.jsonc` / dashboard | Optional |
 | `VITE_FIREBASE_*`, `VITE_GOOGLE_WEB_CLIENT_ID`, `VITE_GOOGLE_IOS_CLIENT_ID` | Public web config + OAuth client ids | Firebase web app / Auth → Google, per project | `config/<env>.env` (committed) | **Set** for prod and dev |
@@ -481,3 +488,12 @@ GitHub secrets that **exist** today (Dec 2026): `ANDROID_KEYSTORE_BASE64`, `ANDR
 9. Domain routing (see "Domains") or the `APP_ORIGIN_*` variables. Support email, terms review, 1024 px icon master.
 
 **Note:** the account-deletion endpoint can't be checked end to end until blockers 1, 2 and 5 are done.
+
+## Language
+
+`js/i18n.js` `readLang()`: the saved choice (`localStorage['senders-lang']`, set in Settings or the ☰ menu) >
+device language (app: `@capacitor/device` `Device.getLanguageCode()`, cached in `senders-device-lang`; web:
+`navigator.languages`) > English. `he` / `iw` / `he-*` = Hebrew, anything else = English. Every page sets
+`<html lang dir>` before first paint the same way. Legal pages exist as `/<page>.html` (Hebrew) and
+`/en/<page>.html`; in-app links follow the language (`legalHref()`). All UI text goes through `t()` /
+`data-i18n*` (`js/i18n.js`, `js/i18n-data.js`, `js/i18n-pages.js`); `tests/i18n.test.js` checks every key exists in both.
