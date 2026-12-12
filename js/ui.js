@@ -131,7 +131,13 @@ function scheduleReelsPrefetch() {
   });
 }
 
-const ACCESS_OPEN_PAGES = new Set(['login.html', 'waiting.html']);
+// Public without signing in: auth pages + the legal / support pages the App Store and Google Play
+// link to (privacy, terms, support, delete-account; /en/... versions share the file names) and the
+// safety disclaimer they reference.
+const ACCESS_OPEN_PAGES = new Set([
+  'login.html', 'waiting.html',
+  'privacy.html', 'terms.html', 'support.html', 'delete-account.html', 'safety.html',
+]);
 
 /**
  * Optimistic access hint. Every page used to stay behind the blank #accessGate

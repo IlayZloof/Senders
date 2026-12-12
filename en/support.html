@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <style>html,body{background:#0e1318;color:#e8eef3}html[data-theme="light"],html[data-theme="light"] body{background:#dde2e8;color:#1a2027}</style>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-visual" />
+  <meta name="theme-color" content="#0e1318" />
+  <script>
+    (function () {
+      var KEY = 'senders-theme';
+      var mode = 'dark';
+      try { mode = localStorage.getItem(KEY) || 'dark'; } catch (e0) {}
+      try {
+        var q = new URLSearchParams(location.search).get('theme');
+        if (q === 'light' || q === 'dark' || q === 'auto') {
+          localStorage.setItem(KEY, q);
+          mode = q;
+        }
+      } catch (e) {}
+      if (mode !== 'light' && mode !== 'auto') mode = 'dark';
+      function resolved() {
+        if (mode === 'auto') {
+          return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        return mode;
+      }
+      var theme = resolved();
+      var root = document.documentElement;
+      var lang = 'he';
+      try {
+        lang = localStorage.getItem('senders-lang') === 'en' ? 'en' : 'he';
+      } catch (e2) {}
+      root.setAttribute('lang', lang);
+      root.setAttribute('dir', lang === 'en' ? 'ltr' : 'rtl');
+      root.setAttribute('data-lang', lang);
+      root.setAttribute('data-theme', theme);
+      root.setAttribute('data-theme-mode', mode);
+      root.style.colorScheme = theme;
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', theme === 'light' ? '#dde2e8' : '#0e1318');
+    })();
+  </script>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <title>Support — Senders</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="preconnect" href="%VITE_SUPABASE_URL%" crossorigin />
+  <!-- Fonts must never block first paint (a stalled fonts request = white screen on iPhone). -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@500;600;700&display=swap" media="print" onload="this.media='all'" />
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@500;600;700&display=swap" /></noscript>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/ops-theme.css" />
+</head>
+<body>
+  <nav class="nav" id="nav">
+    <a href="/index.html" class="nav-logo">SEND<span>ERS</span></a>
+    <button class="nav-toggle" id="navToggle" aria-label="תפריט מידע">
+      <span></span><span></span><span></span>
+    </button>
+    <ul class="nav-links nav-links-primary" id="navLinksPrimary">
+      <li><a href="/index.html">בית</a></li>
+      <li><a href="/map.html">מפה</a></li>
+      <li><a href="/community.html">קהילה</a></li>
+      <li><a href="/add-spot.html">הוספת ספוט</a></li>
+      <li><a href="/profile.html">פרופיל</a></li>
+    </ul>
+    <ul class="nav-links nav-links-info" id="navLinks">
+      <li><a href="/about.html">קצת עליי</a></li>
+      <li><a href="/safety.html">בטיחות</a></li>
+      <li><a href="/faq.html">שאלות נפוצות</a></li>
+      <li><a href="/terms.html">תנאי שימוש</a></li>
+      <li><a href="/privacy.html">מדיניות פרטיות</a></li>
+      <li><a href="/contact.html">צור קשר</a></li>
+    </ul>
+    <div class="nav-auth" id="authArea"></div>
+  </nav>
+
+  <main lang="en" dir="ltr">
+    <section class="section legal-page">
+      <div class="container legal-content">
+        <span class="tag">Support</span>
+        <h1 class="page-title"><span class="accent">Support</span> & help</h1>
+        <p class="legal-meta"><a href="/support.html" lang="he" dir="rtl">עברית</a></p>
+
+        <div class="legal-section">
+          <h2>Contact us</h2>
+          <p>Email: <a href="mailto:%VITE_SUPPORT_EMAIL%" dir="ltr">%VITE_SUPPORT_EMAIL%</a></p><p>Instagram: <a class="ig-handle" href="https://www.instagram.com/ilay_zloof/" target="_blank" rel="noopener noreferrer">@ilay_zloof</a></p><p>We usually reply within two days. When reporting a problem, include your device, the app version (at the bottom of every page) and what happened.</p>
+        </div>
+        <div class="legal-section">
+          <h2>My account is waiting for approval</h2>
+          <p>New accounts are opened after a moderator approves them, to keep the community safe. Once approved you can sign in (and, if you allowed notifications, you will get a notification).</p>
+        </div>
+        <div class="legal-section">
+          <h2>Reporting content or a user</h2>
+          <p>Every video (⋯ menu), comment, post, spot and user profile has a "Report" button. On a user's profile you can also block them. Reports are reviewed within 24 hours. For urgent cases also email us.</p>
+        </div>
+        <div class="legal-section">
+          <h2>Deleting your account</h2>
+          <p>In the app: Profile → Edit profile → Delete account. Full details on the <a href="/en/delete-account.html">account deletion page</a>.</p>
+        </div>
+        <div class="legal-section">
+          <h2>Safety</h2>
+          <p>Spot information is not verified. Read the <a href="/safety.html">safety guidelines</a> before every jump.</p>
+        </div>
+        <div class="legal-section">
+          <h2>Documents</h2>
+          <p><a href="/en/terms.html">Terms of Use</a> · <a href="/en/privacy.html">Privacy Policy</a> · <a href="/faq.html">FAQ</a></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer" id="siteFooter"></footer>
+
+  <script type="module">
+    import { initNav } from '/js/ui.js';
+    import { initFooter } from '/js/footer.js';
+    initNav();
+    initFooter();
+  </script>
+  <script type="module" src="/js/version.js"></script>
+  <script>
+    /* Boot failsafe: if the app has not finished starting after 6s (script
+       blocked, network stall, unexpected error), show a reload option instead
+       of an empty screen. Access control is unchanged (gate stays; RLS rules). */
+    (function () {
+      setTimeout(function () {
+        if (window.__sendersBooted || document.getElementById('bootFailsafe')) return;
+        var box = document.createElement('div');
+        box.id = 'bootFailsafe';
+        box.setAttribute('role', 'alert');
+        box.dir = 'rtl';
+        box.style.cssText = 'position:fixed;inset:auto 12px 24px 12px;z-index:2147483647;padding:16px;border-radius:14px;background:#171f28;color:#e8eef3;font:15px/1.5 system-ui,-apple-system,sans-serif;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.45);border:1px solid rgba(232,238,243,.15)';
+        box.innerHTML = '<p style="margin:0 0 12px">הטעינה לוקחת יותר מדי זמן.</p>'
+          + '<button type="button" style="font:inherit;padding:8px 18px;border:0;border-radius:999px;background:#c4a35a;color:#14110b;font-weight:600">טעינה מחדש</button>'
+          + ' <a href="/login.html" style="color:#c4a35a;margin-inline-start:12px">להתחברות</a>';
+        box.querySelector('button').onclick = function () { location.reload(); };
+        (document.body || document.documentElement).appendChild(box);
+      }, 6000);
+    })();
+  </script>
+</body>
+</html>
