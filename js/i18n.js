@@ -2,6 +2,12 @@ export const LANG_KEY = 'senders-lang';
 
 const STRINGS = {
   he: {
+    'login.apple': 'התחברות עם Apple',
+    'login.appleSignup': 'הרשמה עם Apple',
+    'login.toGoogle': 'פותחים את Google…',
+    'login.toApple': 'פותחים את Apple…',
+    'login.nativeCancelled': 'ההתחברות בוטלה.',
+    'login.nativeFailed': 'ההתחברות לא הושלמה. נסו שוב.',
     'meta.title.home': 'Senders- קהילת קופצי הצוקים',
     'meta.title.map': 'מפה — Senders',
     'meta.title.login': 'התחברות — Senders',
@@ -673,6 +679,12 @@ const STRINGS = {
     'users.audit': '📜 יומן פעולות',
   },
   en: {
+    'login.apple': 'Sign in with Apple',
+    'login.appleSignup': 'Sign up with Apple',
+    'login.toGoogle': 'Opening Google…',
+    'login.toApple': 'Opening Apple…',
+    'login.nativeCancelled': 'Sign-in was cancelled.',
+    'login.nativeFailed': 'Sign-in did not complete. Please try again.',
     'meta.title.home': 'Senders — Jump spots',
     'meta.title.map': 'Map — Senders',
     'meta.title.login': 'Sign in — Senders',

@@ -9,7 +9,7 @@ import {
 } from './data-guards.js';
 
 import { reportMissingSchema } from './missing-feature.js';
-import { publicUrl } from './native/platform.js';
+import { isNative, nativePlatform, publicUrl } from './native/platform.js';
 /** config/<env>.env placeholders (__MISSING_...__) count as "not configured". */
 function configured(value) {
   const v = String(value || '').trim();
@@ -603,9 +603,54 @@ export function authCallbackUrl() {
   return `${window.location.origin}/login.html`;
 }
 
+/** Native Google/Apple sign-in module (iOS/Android app only; never loaded on the website). */
+function loadNativeAuth() {
+  return import('./native/auth.js');
+}
+
+/** Whether the Google button should show: always on the web, in the app only when configured. */
+export async function googleSignInAvailable() {
+  if (!supabase) return false;
+  if (!isNative()) return true;
+  try {
+    return Boolean((await loadNativeAuth()).nativeGoogleConfig());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether "Sign in with Apple" should show: in the iOS app always (App Store guideline 4.8, the app
+ * offers Google); on the website only when VITE_APPLE_WEB_ENABLED=true (needs the Apple provider +
+ * Services ID configured in Supabase, docs/native-apps.md); never in the Android app.
+ */
+export function appleSignInAvailable() {
+  if (!supabase) return false;
+  if (isNative()) return nativePlatform() === 'ios';
+  return String(import.meta.env.VITE_APPLE_WEB_ENABLED || '') === 'true';
+}
+
+async function afterIdTokenSignIn(user) {
+  if (!user) return;
+  invalidateSessionCache();
+  try {
+    await touchLastLogin(user.id);
+  } catch {
+    /* best effort */
+  }
+}
+
 export async function signInWithGoogle(redirectPath = 'index.html') {
   if (!supabase) {
     throw new Error('התחברות עם Google דורשת חיבור ל-Supabase');
+  }
+
+  if (isNative()) {
+    // In the app: OS account picker -> ID token -> Supabase session (no redirect).
+    const { nativeGoogleSignIn } = await loadNativeAuth();
+    const data = await nativeGoogleSignIn(supabase);
+    await afterIdTokenSignIn(data?.user);
+    return { native: true, ...data };
   }
 
   rememberAuthRedirect(redirectPath);
@@ -618,6 +663,40 @@ export async function signInWithGoogle(redirectPath = 'index.html') {
     },
   });
   if (error) throw error;
+}
+
+export async function signInWithApple(redirectPath = 'index.html') {
+  if (!supabase) {
+    throw new Error('התחברות עם Apple דורשת חיבור ל-Supabase');
+  }
+  if (isNative()) {
+    const { nativeAppleSignIn } = await loadNativeAuth();
+    const data = await nativeAppleSignIn(supabase);
+    const user = data?.user;
+    // Apple gives the name only on the first sign-in; keep it if the profile has a generated name.
+    if (user && data.appleName) {
+      try {
+        const profile = await getProfile(user.id);
+        const generated = !profile?.display_name
+          || profile.display_name === 'משתמש'
+          || profile.display_name === String(user.email || '').split('@')[0];
+        if (generated) {
+          await supabase.from('profiles').update({ display_name: data.appleName.slice(0, PROFILE_NAME_MAX) }).eq('id', user.id);
+        }
+      } catch {
+        /* keep the generated name */
+      }
+    }
+    await afterIdTokenSignIn(user);
+    return { native: true, ...data };
+  }
+  rememberAuthRedirect(redirectPath);
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: 'apple',
+    options: { redirectTo: authCallbackUrl() },
+  });
+  if (error) throw error;
+  return { native: false };
 }
 
 function signUpLocal(normalizedEmail, password, displayName) {
@@ -754,6 +833,14 @@ export async function signIn(email, password) {
 
 export async function signOut() {
   invalidateSessionCache();
+  if (isNative()) {
+    try {
+      const { nativeSignOut } = await loadNativeAuth();
+      await nativeSignOut();
+    } catch {
+      /* native session cleanup is best effort */
+    }
+  }
   if (useCloud()) {
     try {
       await supabase.auth.signOut();

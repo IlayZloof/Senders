@@ -2975,6 +2975,27 @@ html[data-theme="light"] .ig-avatar-crop-circle {
   border-color: #cbd5e1;
 }
 
+/* Sign in with Apple (Apple HIG: black button, white logo + text). */
+.btn-apple {
+  background: #000;
+  color: #fff;
+  border: 1px solid #000;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+
+.btn-apple:hover {
+  background: #1a1a1a;
+}
+
+.login-page .btn-apple {
+  min-height: 48px;
+}
+
 .auth-divider {
   display: flex;
   align-items: center;

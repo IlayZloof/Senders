@@ -134,6 +134,11 @@
               <span data-i18n="login.google">המשך עם Google</span>
             </button>
 
+            <button type="button" class="btn btn-apple btn-full" id="appleBtn" hidden>
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M16.37 12.77c-.02-2.2 1.8-3.26 1.88-3.31-1.03-1.5-2.62-1.7-3.18-1.73-1.35-.14-2.64.8-3.33.8-.69 0-1.74-.78-2.87-.76-1.47.02-2.83.86-3.59 2.18-1.53 2.66-.39 6.6 1.1 8.75.73 1.05 1.6 2.24 2.73 2.2 1.1-.05 1.51-.71 2.84-.71 1.32 0 1.7.71 2.86.69 1.18-.02 1.93-1.07 2.65-2.13.84-1.22 1.18-2.4 1.2-2.46-.03-.01-2.3-.88-2.32-3.5zM14.2 6.3c.6-.73 1.01-1.75.9-2.76-.87.04-1.92.58-2.54 1.31-.56.65-1.05 1.68-.92 2.68.97.07 1.96-.49 2.56-1.23z"/></svg>
+              <span data-i18n="login.apple">התחברות עם Apple</span>
+            </button>
+
             <div class="auth-divider" id="authDivider" hidden><span data-i18n="login.or">או</span></div>
 
             <div class="auth-tabs">
@@ -225,6 +230,9 @@
       signUp,
       getSession,
       signInWithGoogle,
+      signInWithApple,
+      googleSignInAvailable,
+      appleSignInAvailable,
       consumeAuthRedirect,
       rememberAuthRedirect,
       isWaitingAccess,
@@ -404,6 +412,8 @@
       document.title = m === 'signup' ? t('meta.title.signup') : t('meta.title.login');
       const googleLabel = document.querySelector('#googleBtn [data-i18n="login.google"]');
       if (googleLabel) googleLabel.textContent = m === 'signup' ? t('login.googleSignup') : t('login.google');
+      const appleLabel = document.querySelector('#appleBtn [data-i18n="login.apple"]');
+      if (appleLabel) appleLabel.textContent = m === 'signup' ? t('login.appleSignup') : t('login.apple');
       formError.hidden = true;
       formInfo.hidden = true;
       if (syncUrl) {
@@ -435,8 +445,15 @@
     }
 
     if (supabaseOn) {
-      document.getElementById('googleBtn').hidden = false;
-      document.getElementById('authDivider').hidden = false;
+      // Website: Google always (OAuth redirect). iOS/Android app: native Google only once its client
+      // ids are configured; Sign in with Apple in the iOS app (docs/native-apps.md "Sign-in").
+      const showApple = appleSignInAvailable();
+      document.getElementById('appleBtn').hidden = !showApple;
+      if (showApple) document.getElementById('authDivider').hidden = false;
+      googleSignInAvailable().then((showGoogle) => {
+        document.getElementById('googleBtn').hidden = !showGoogle;
+        if (showGoogle) document.getElementById('authDivider').hidden = false;
+      });
       supabase.auth.onAuthStateChange((event) => {
         if (event === 'PASSWORD_RECOVERY') {
           setAuthResolving(false);
@@ -561,17 +578,35 @@
       setMode('login');
     });
 
-    document.getElementById('googleBtn')?.addEventListener('click', async () => {
+    function nativeAuthError(err) {
+      const code = String(err?.code || '');
+      if (code === 'native_cancelled') return t('login.nativeCancelled');
+      if (code.startsWith('native_')) return t('login.nativeFailed');
+      return formatAuthError(err);
+    }
+
+    async function socialSignIn(fn, label) {
       formError.hidden = true;
-      setAuthResolving(true, 'מעבירים ל-Google…');
+      setAuthResolving(true, label);
       try {
-        await signInWithGoogle(queryRedirect || 'index.html');
-        // Browser navigates away; if it does not, fall back below.
+        const result = await fn(queryRedirect || 'index.html');
+        // Website: the browser navigates away (OAuth redirect). App: the session exists now; new
+        // accounts go to waiting.html like every other sign-in (goAfterAuth).
+        if (result?.native) goAfterAuth();
       } catch (err) {
         setAuthResolving(false);
         showView('auth');
-        showMessage(formError, formatAuthError(err));
+        const cancelled = String(err?.code || '') === 'native_cancelled';
+        showMessage(cancelled ? formInfo : formError, nativeAuthError(err));
       }
+    }
+
+    document.getElementById('googleBtn')?.addEventListener('click', () => {
+      socialSignIn(signInWithGoogle, t('login.toGoogle'));
+    });
+
+    document.getElementById('appleBtn')?.addEventListener('click', () => {
+      socialSignIn(signInWithApple, t('login.toApple'));
     });
 
     document.getElementById('authForm').addEventListener('submit', async (e) => {
