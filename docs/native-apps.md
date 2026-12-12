@@ -519,6 +519,50 @@ builds and deploys the Firebase app to `senders-ops`, and from then on the secre
 
 **Note:** the account-deletion endpoint can't be checked end to end until blockers 1, 2 and 5 are done.
 
+## Prod promotion checklist (dev → main)
+
+**Can `main` be merged without deploying the Worker? No, not from the repo side.** `deploy.yml` runs on every
+push to `main` (no `paths` filter, no marker, no `if:` on the `deploy` job): it runs `npm run build:prod`, the
+bundle check, and `wrangler deploy` of **`senders-ops`** (site + `/api/*` + `/media/*`). The merge is the cutover:
+the live Supabase site is replaced by the Firebase app. The same push also starts `android-release.yml` and
+`ios-release.yml` (prod apps). The only brakes are outside the repo: protection rules (required reviewers) on the
+GitHub Environment `production`, which the `deploy` job uses, or disabling the workflow in the Actions UI before
+the merge. If the R2 bucket is missing, the deploy step fails (not a plan, just a red run). The rules job only runs
+with `DEPLOY_FIRESTORE_RULES_PROD=true`.
+
+Do the steps in this order; everything before step 6 leaves the live site untouched.
+
+1. **R2 bucket**: `npx wrangler r2 bucket create senders-media-prod` (binding `MEDIA`; without it the deploy fails).
+2. **Worker secrets** on `senders-ops` (`npx wrangler secret put <NAME>`): `FIREBASE_SERVICE_ACCOUNT_JSON` (a
+   senders-aviz service account; another project → `503 project_mismatch`), optional `PUSH_WEBHOOK_SECRET`,
+   `APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_KEY_P8`. Secrets survive deploys. Vars (`FIREBASE_PROJECT_ID`,
+   `OWNER_EMAILS`, `AUTO_APPROVE_EMAILS`) come from `wrangler.jsonc` with the deploy.
+3. **Rules + indexes** on senders-aviz: a commit with `[rules]` in the head message and `DEPLOY_FIRESTORE_RULES_PROD=true`,
+   or `npm run deploy-rules -- --project prod`. Check that the indexes are built (Firebase console).
+4. **Firebase Auth (senders-aviz)**: authorized domain `senders-ops.ilay-zloof.workers.dev`, password-reset action URL
+   `https://senders-ops.ilay-zloof.workers.dev/login.html`, Apple Services ID for the web if `VITE_APPLE_WEB_ENABLED` is turned on.
+5. **Migration** (`migration/README.md`), during a short write freeze on Supabase: dry run → migrate with
+   `--media-base https://senders-ops.ilay-zloof.workers.dev/media` → `auth:import` → delete `migration/out/users.json`. The script writes Firestore and R2
+   directly (service account + R2 S3 token); it does not need the new Worker. Then run the approval of existing
+   owners if needed ("Owners and admins").
+6. **Merge `dev` → `main`** (PR). `deploy.yml` deploys `senders-ops` with the Firebase build; this is the cutover.
+7. **Check**: `https://senders-ops.ilay-zloof.workers.dev/api/health` reports `project: senders-aviz` and media on; sign in, upload a reel, delete a test
+   account; the `migration/README.md` verification checklist.
+8. **APP_ORIGIN**: `config/prod.env` `VITE_APP_ORIGIN` = `https://senders-ops.ilay-zloof.workers.dev` (committed). Leave the repo variable
+   `APP_ORIGIN_PROD` unset unless a custom domain comes later ("Domains").
+9. **Store submissions**: the push to `main` builds the prod apps (Play internal track, TestFlight). Then in App Store
+   Connect / Play Console: privacy, terms, support and account-deletion URLs ("Legal and support pages"), data safety /
+   privacy labels, review notes with a demo account (approved), screenshots, then submit for review / promote
+   from internal.
+10. **After a green prod deploy**: remove the secrets in "Delete after migration"; keep Supabase read-only for 30 days.
+
+## Backlog
+
+- **Apple ITMS-90725**: from April 2027 App Store Connect only accepts builds made with the **iOS 27 SDK (Xcode 27)**.
+  When GitHub publishes a macOS image with Xcode 27, update `ios-release.yml`: the `runs-on` image (today
+  `macos-26`) and the "Select Xcode" step (today `/Applications/Xcode_26.6.app`), then the "Xcode pin" note in "CI"
+  and "Local builds". Check the Capacitor / plugin support for iOS 27 at the same time.
+
 ## Language
 
 `js/i18n.js` `readLang()`: the saved choice (`localStorage['senders-lang']`, set in Settings or the ☰ menu) >
