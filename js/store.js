@@ -6,6 +6,7 @@ import {
   hiddenSpotIdSet, filterBySpotVisibility, liveDisplayName, liveSpotName, applyLiveNames,
   videoContentType, validateVideoFile, uploadErrorMessage, MAX_VIDEO_BYTES, VIDEO_ERR, clearWebmAlphaFlag,
   classifySignUpResult, isAlreadyRegisteredAuthError,
+  withoutBlockedUsers, buildReportRow,
 } from './data-guards.js';
 
 import { reportMissingSchema } from './missing-feature.js';
@@ -851,6 +852,124 @@ export async function signOut() {
   }
   localStorage.removeItem(LS_SESSION);
   invalidateSessionCache();
+}
+
+// ---- Report & block (migration 025, docs/native-apps.md "Moderation") ----
+
+let blockedMemo = null; // { userId, at, promise }
+const BLOCKED_TTL_MS = 30_000;
+
+async function currentCloudUserId() {
+  if (!useCloud()) return '';
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data?.session?.user?.id || '';
+  } catch {
+    return '';
+  }
+}
+
+/** Set of user ids the signed-in viewer blocked (empty when signed out / table missing). */
+export async function getBlockedUserIds() {
+  const userId = await currentCloudUserId();
+  if (!userId) return new Set();
+  if (blockedMemo && blockedMemo.userId === userId && Date.now() - blockedMemo.at < BLOCKED_TTL_MS) {
+    return blockedMemo.promise;
+  }
+  const promise = (async () => {
+    try {
+      const { data, error } = await supabase.from('user_blocks').select('blocked_id').eq('blocker_id', userId);
+      if (error) return new Set();
+      return new Set((data || []).map((r) => String(r.blocked_id)));
+    } catch {
+      return new Set();
+    }
+  })();
+  blockedMemo = { userId, at: Date.now(), promise };
+  return promise;
+}
+
+export async function isUserBlocked(userId) {
+  if (!userId) return false;
+  return (await getBlockedUserIds()).has(String(userId));
+}
+
+export async function blockUser(userId) {
+  const me = await currentCloudUserId();
+  if (!me) throw Object.assign(new Error('unauthenticated'), { code: 'unauthenticated' });
+  if (!userId || String(userId) === me) throw new Error('bad_target');
+  const { error } = await supabase.from('user_blocks').insert({ blocker_id: me, blocked_id: userId });
+  if (error && error.code !== '23505') throw error;
+  blockedMemo = null;
+}
+
+export async function unblockUser(userId) {
+  const me = await currentCloudUserId();
+  if (!me) throw Object.assign(new Error('unauthenticated'), { code: 'unauthenticated' });
+  const { error } = await supabase.from('user_blocks').delete().eq('blocker_id', me).eq('blocked_id', userId);
+  if (error) throw error;
+  blockedMemo = null;
+}
+
+/**
+ * Report content or a user to the moderators. Re-reporting something you already reported (still
+ * open) counts as success. Returns { reported: true, duplicate }.
+ */
+export async function reportContent(input) {
+  const row = buildReportRow(input);
+  const me = await currentCloudUserId();
+  if (!me) throw Object.assign(new Error('unauthenticated'), { code: 'unauthenticated' });
+  const { error } = await supabase.from('reports').insert({ ...row, reporter_id: me });
+  if (error) {
+    if (error.code === '23505') return { reported: true, duplicate: true };
+    if (isMissingRelationError(error)) throw Object.assign(new Error('reports_unavailable'), { code: 'reports_unavailable' });
+    throw error;
+  }
+  return { reported: true, duplicate: false };
+}
+
+/** Admin: reports by status (default open), newest first. */
+export async function getReports({ status = 'open', limit = 100 } = {}) {
+  if (!useCloud()) return [];
+  let query = supabase.from('reports').select('*').order('created_at', { ascending: false }).limit(limit);
+  if (status) query = query.eq('status', status);
+  const { data, error } = await query;
+  if (error) {
+    if (isMissingRelationError(error)) return [];
+    throw error;
+  }
+  const rows = data || [];
+  const profiles = await fetchProfilesById(rows.flatMap((r) => [r.reporter_id, r.target_user_id]));
+  return rows.map((r) => ({
+    ...r,
+    reporterName: liveDisplayName(profiles[r.reporter_id], ''),
+    targetUserName: r.target_user_id ? liveDisplayName(profiles[r.target_user_id], '') : '',
+  }));
+}
+
+/** Admin: close a report (status 'actioned' | 'dismissed'). */
+export async function resolveReport(reportId, status, action = '') {
+  if (!['actioned', 'dismissed'].includes(status)) throw new Error('bad_status');
+  const me = await currentCloudUserId();
+  const { error } = await supabase
+    .from('reports')
+    .update({ status, reviewed_by: me || null, reviewed_at: new Date().toISOString(), action: String(action || '').slice(0, 200) || null })
+    .eq('id', reportId);
+  if (error) throw error;
+}
+
+/** Owner or admin: delete a reel comment (migration 025 policy). */
+export async function deleteJumpVideoComment(commentId) {
+  const { error, count } = await supabase.from('jump_video_comments').delete({ count: 'exact' }).eq('id', commentId);
+  if (error) throw error;
+  return { deleted: (count ?? 1) > 0 };
+}
+
+/** Owner or admin: delete a community spot post (migration 025 policy). */
+export async function deleteSpotPost(postId) {
+  const { error, count } = await supabase.from('spot_posts').delete({ count: 'exact' }).eq('id', postId);
+  if (error) throw error;
+  return { deleted: (count ?? 1) > 0 };
 }
 
 /** Current Supabase access token, or '' (for the Worker's authenticated /api/* endpoints). */
@@ -2048,9 +2167,10 @@ export async function getSpotPosts(spotId = null) {
   const local = read(LS_SPOT_POSTS, [])
     .filter((p) => (spotId ? String(p.spotId || p.spot_id) === String(spotId) : true));
 
-  const posts = mergeById(cloudRows.map(normalizeSpotPost), local.map(normalizeSpotPost))
-    .filter(Boolean)
-    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  const posts = withoutBlockedUsers(
+    mergeById(cloudRows.map(normalizeSpotPost), local.map(normalizeSpotPost)).filter(Boolean),
+    await getBlockedUserIds()
+  ).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   return applyLiveNames(posts, await fetchProfilesById(posts.map((p) => p.userId)));
 }
 
@@ -2297,7 +2417,8 @@ export async function getCommunityUpdates(limit = 40) {
     })),
   ];
 
-  return items
+  const blocked = await getBlockedUserIds();
+  return withoutBlockedUsers(items, blocked)
     .filter((item) => item.createdAt)
     .filter((item) => filterBySpotVisibility([item], hidden).length)
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
@@ -2420,7 +2541,8 @@ async function fetchJumpVideoRows({ limit = 40, userId = null, ids = null } = {}
   });
   const rows = (cloud || []).map(normalizeJumpVideo).filter((row) => row?.videoUrl);
   // Deny-list: only reels on admin-only spots are hidden (docs/LESSONS.md #1).
-  return filterBySpotVisibility(rows, await getHiddenSpotIds());
+  // Plus reels by users the viewer blocked (migration 025; RLS hides them too).
+  return withoutBlockedUsers(filterBySpotVisibility(rows, await getHiddenSpotIds()), await getBlockedUserIds());
 }
 
 export async function getJumpVideos(limit = 40) {
@@ -2689,7 +2811,8 @@ export async function getJumpVideoComments(videoId) {
     if (isMissingRelationError(error)) return [];
     throw new Error(socialWriteError(error, 'לא הצלחנו לטעון תגובות'));
   }
-  return attachCommentProfileAvatars((data || []).map(normalizeVideoComment).filter(Boolean));
+  const comments = withoutBlockedUsers((data || []).map(normalizeVideoComment).filter(Boolean), await getBlockedUserIds());
+  return attachCommentProfileAvatars(comments);
 }
 
 export async function addJumpVideoComment(videoId, text) {

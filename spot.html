@@ -131,6 +131,11 @@
     import { compressImageFile } from './js/media.js';
     import { emptySpotMediaHtml, getSpotMedia } from './js/spots-util.js';
     import { initSpotSlider } from './js/spot-slider.js';
+    import { reportContent } from './js/store.js';
+    import { openReportDialog } from './js/moderation.js';
+
+    // Spot report dialog reasons -> reports.reason (migration 025).
+    const SPOT_REPORT_REASONS = { 'מידע לא מדויק': 'false_info', 'ספוט מסוכן / סגור': 'dangerous', 'תוכן לא הולם': 'other', 'אחר': 'other' };
 
     initNav();
     showGuestBanner();
@@ -315,6 +320,7 @@
                       </div>
                       ${post.text ? `<p class="community-card-text">${escapeHtml(post.text)}</p>` : ''}
                       ${photo ? `<img class="community-card-photo" src="${photo}" alt="${escapeHtml(t('community.photoAlt', { name: displaySpotName(spot) }))}" />` : ''}
+                      ${post.id && post.userId && post.userId !== session?.user?.id ? `<button type="button" class="reels-cmt-mod" data-post-report="${escapeHtml(post.id)}" data-post-user="${escapeHtml(post.userId)}" data-post-text="${escapeHtml(String(post.text || '').slice(0, 200))}">${escapeHtml(t('report.action'))}</button>` : ''}
                     </article>
                   `;
                 }).join('') : `<p class="muted">${t('spot.noField')}</p>`}
@@ -404,6 +410,19 @@
 
       document.getElementById('reportCancel')?.addEventListener('click', () => reportDialog.close());
 
+      document.getElementById('spotPostsList')?.addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-post-report]');
+        if (!btn) return;
+        const s = await requireAuth();
+        if (!s) return;
+        openReportDialog({
+          targetType: 'post',
+          targetId: btn.getAttribute('data-post-report'),
+          targetUserId: btn.getAttribute('data-post-user') || null,
+          context: { spot_id: spotId, excerpt: btn.getAttribute('data-post-text') || '' },
+        });
+      });
+
       reportForm?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const s = await requireAuth();
@@ -412,13 +431,24 @@
         const reason = fd.get('reason');
         if (!reason) return;
         try {
-          await submitSpotReport({
-            spotId,
-            spotName: spot.name,
-            userId: s.user.id,
-            reason,
-            details: fd.get('details') || '',
-          });
+          // Moderation queue (reports, migration 025) + the existing admin notification.
+          const results = await Promise.allSettled([
+            reportContent({
+              targetType: 'spot',
+              targetId: spotId,
+              reason: SPOT_REPORT_REASONS[reason] || 'other',
+              details: [reason, fd.get('details') || ''].filter(Boolean).join(' — '),
+              context: { excerpt: spot.name },
+            }),
+            submitSpotReport({
+              spotId,
+              spotName: spot.name,
+              userId: s.user.id,
+              reason,
+              details: fd.get('details') || '',
+            }),
+          ]);
+          if (!results.some((r) => r.status === 'fulfilled')) throw results[0].reason;
           reportDialog.close();
           alert(t('spot.reportOk'));
         } catch {

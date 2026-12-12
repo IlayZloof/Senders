@@ -71,9 +71,22 @@ function updateCard(item) {
       <p class="community-card-meta">${escapeHtml(item.displayName || t('common.user'))}</p>
       ${body}
       ${photo ? `<img class="community-card-photo" src="${photo}" alt="${escapeHtml(t('community.photoAlt', { name: displaySpotName({ id: item.spotId, name: item.spotName }, t('common.spot')) }))}" />` : ''}
+      ${item.type === 'spot_post' && item.userId ? `<button type="button" class="reels-cmt-mod" data-post-report="${escapeHtml(String(item.id).replace(/^post-/, ''))}" data-post-user="${escapeHtml(item.userId)}" data-post-spot="${escapeHtml(item.spotId || '')}" data-post-text="${escapeHtml(String(item.text || '').slice(0, 200))}">${escapeHtml(t('report.action'))}</button>` : ''}
     </article>
   `;
 }
+
+// Report a community post (App Store guideline 1.2); the dialog asks to sign in when needed.
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest?.('[data-post-report]');
+  if (!btn || !btn.closest('.community-card')) return;
+  import('./moderation.js').then(({ openReportDialog }) => openReportDialog({
+    targetType: 'post',
+    targetId: btn.getAttribute('data-post-report'),
+    targetUserId: btn.getAttribute('data-post-user') || null,
+    context: { spot_id: btn.getAttribute('data-post-spot') || '', excerpt: btn.getAttribute('data-post-text') || '' },
+  }));
+});
 
 function meetupCard(meetup) {
   const spotHref = meetup.spotId ? `spot.html?id=${encodeURIComponent(meetup.spotId)}` : 'map.html';

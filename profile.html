@@ -104,7 +104,11 @@
       signOut,
       updateProfileAvatar,
       clearProfileAvatar,
+      isUserBlocked,
+      unblockUser,
+      isCloudSignedIn,
     } from './js/store.js';
+    import { confirmBlockUser, openReportDialog } from './js/moderation.js';
 
     initNav();
 
@@ -216,6 +220,9 @@
       const reelsCount = reelVideos.length;
       const placesCount = placeCountFromReels(reelVideos);
       const isOwn = session?.user?.id === userId;
+      // Someone else's profile: report / block (App Store guideline 1.2, migration 025).
+      const canModerate = !isOwn && isCloudSignedIn(session);
+      const blocked = canModerate ? await isUserBlocked(userId) : false;
       let savedVideos = [];
       let savedError = '';
       if (isOwn) {
@@ -267,6 +274,14 @@
             ${isAdmin(profile, session?.user) ? `<a href="admin.html" class="btn btn-ghost btn-sm">${t('nav.admin')}</a>` : ''}
             <button type="button" class="btn btn-ghost btn-sm" id="profileLogoutBtn">${t('nav.logout')}</button>
           </div>
+          ` : ''}
+
+          ${canModerate ? `
+          <div class="ig-profile-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="profileReportBtn">${t('report.reportUser')}</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="profileBlockBtn">${blocked ? t('block.unblock') : t('block.action')}</button>
+          </div>
+          ${blocked ? `<p class="form-hint">${t('block.blockedNotice')}</p>` : ''}
           ` : ''}
 
           <div class="profile-section" style="margin-bottom: 1.25rem">
@@ -328,6 +343,7 @@
       `;
 
       bindProfileChrome({ isOwn });
+      bindModerationButtons({ userId, displayName, blocked });
       primeReelThumbs(document.getElementById('profileContent'));
     }
 
@@ -377,6 +393,24 @@
           });
           primeReelThumbs(document.getElementById('profileContent'));
         });
+      });
+    }
+
+    function bindModerationButtons({ userId, displayName, blocked }) {
+      document.getElementById('profileReportBtn')?.addEventListener('click', () => {
+        openReportDialog({ targetType: 'user', targetId: userId, targetUserId: userId, context: { excerpt: displayName } });
+      });
+      document.getElementById('profileBlockBtn')?.addEventListener('click', async (e) => {
+        if (blocked) {
+          e.currentTarget.disabled = true;
+          try {
+            await unblockUser(userId);
+          } finally {
+            renderProfile();
+          }
+          return;
+        }
+        if (await confirmBlockUser(userId, displayName)) renderProfile();
       });
     }
 

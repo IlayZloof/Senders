@@ -336,3 +336,61 @@ export function visualViewportBottomShift(innerHeight, vvHeight, vvOffsetTop) {
   return gap > 0 ? gap : 0;
 }
 
+
+
+/**
+ * Drop items written by users the viewer blocked (user_blocks, migration 025). `blocked` is a Set
+ * of user ids; items without a user id are kept.
+ */
+export function withoutBlockedUsers(items, blocked, key = 'userId') {
+  if (!blocked || !blocked.size) return items || [];
+  return (items || []).filter((item) => {
+    const id = item?.[key] ?? item?.user_id;
+    return !id || !blocked.has(String(id));
+  });
+}
+
+export const REPORT_TARGET_TYPES = ['spot', 'video', 'comment', 'user', 'post'];
+export const REPORT_REASONS = ['spam', 'harassment', 'hate', 'sexual', 'violence', 'dangerous', 'false_info', 'other'];
+
+/** Validated report row for the reports table, or throws. */
+export function buildReportRow({ targetType, targetId, targetUserId = null, reason, details = '', context = {} } = {}) {
+  if (!REPORT_TARGET_TYPES.includes(targetType)) throw new Error('bad_target_type');
+  const id = String(targetId ?? '').trim();
+  if (!id || id.length > 200) throw new Error('bad_target_id');
+  if (!REPORT_REASONS.includes(reason)) throw new Error('bad_reason');
+  const text = String(details || '').trim().slice(0, 1000);
+  const ctx = {};
+  for (const [k, v] of Object.entries(context || {})) {
+    if (v == null || v === '') continue;
+    ctx[k] = String(v).slice(0, 300);
+  }
+  return {
+    target_type: targetType,
+    target_id: id,
+    target_user_id: targetUserId || null,
+    reason,
+    details: text || null,
+    context: ctx,
+  };
+}
+
+/** Page where a moderator can see a reported item (admin moderation queue). */
+export function reportTargetUrl(report) {
+  const id = encodeURIComponent(report.target_id || '');
+  const ctx = report.context || {};
+  switch (report.target_type) {
+    case 'spot':
+      return `spot.html?id=${id}`;
+    case 'video':
+      return `reels.html?v=${id}`;
+    case 'comment':
+      return ctx.video_id ? `reels.html?v=${encodeURIComponent(ctx.video_id)}` : '';
+    case 'user':
+      return `profile.html?user=${id}`;
+    case 'post':
+      return ctx.spot_id ? `spot.html?id=${encodeURIComponent(ctx.spot_id)}` : 'community.html';
+    default:
+      return '';
+  }
+}

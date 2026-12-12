@@ -100,6 +100,12 @@
         <div id="adminPanel" hidden>
           <div class="admin-stats" id="adminStats"></div>
 
+          <div class="admin-section" id="moderationSection">
+            <h2><span data-i18n="mod.title">🚩 דיווחים לטיפול</span> <span class="admin-count" id="reportCount"></span></h2>
+            <p class="page-desc" data-i18n="mod.lead">דיווחים פתוחים על תוכן ומשתמשים.</p>
+            <div id="moderationList"></div>
+          </div>
+
           <div class="admin-section">
             <h2>🔔 התראות <span class="admin-count" id="notifCount"></span></h2>
             <div id="notificationsList"></div>
@@ -159,6 +165,7 @@
       getMeetups, deleteSpot, deleteMeetup,
       isAdminOnlySpot,
     } from './js/store.js';
+    import { mountModerationQueue } from './js/moderation-admin.js';
 
     initNav();
 
@@ -326,6 +333,8 @@
       });
     }
 
+    let moderationMounted = false;
+
     async function renderAdmin() {
       const session = await getSession();
       if (!session || !isAdmin(session.profile, session.user)) {
@@ -334,6 +343,10 @@
       }
 
       document.getElementById('adminPanel').hidden = false;
+      if (!moderationMounted) {
+        moderationMounted = true;
+        mountModerationQueue(document.getElementById('moderationList'), document.getElementById('reportCount'));
+      }
       await markNotificationsRead();
 
       let pending = [];

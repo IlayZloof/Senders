@@ -4693,3 +4693,75 @@ html.auth-boot-resolving .auth-card #authResolving {
   margin-top: 0.9rem;
   font-size: 0.82rem;
 }
+.mod-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(1rem + var(--safe-top)) 1rem calc(1rem + var(--safe-bottom));
+}
+.mod-dialog {
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  background: var(--bg-card);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 1.25rem;
+  box-shadow: var(--shadow-lg);
+  text-align: start;
+}
+.mod-title {
+  font-size: 1.1rem;
+  margin: 0 0 0.4rem;
+}
+.mod-lead {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  line-height: 1.5;
+  margin: 0 0 1rem;
+}
+.mod-dialog select,
+.mod-dialog textarea {
+  width: 100%;
+}
+.mod-actions {
+  display: flex;
+  gap: 0.6rem;
+  justify-content: flex-end;
+  margin-top: 1rem;
+  flex-wrap: wrap;
+}
+.mod-inline-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.75rem;
+}
+.reels-cmt-mod {
+  background: none;
+  border: 0;
+  color: var(--text-muted, #93a0ae);
+  font-size: 0.75rem;
+  padding: 0.15rem 0.35rem;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.admin-report-card .admin-report-meta {
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  margin: 0.25rem 0;
+}
+.admin-report-card .admin-report-excerpt {
+  background: var(--bg-soft);
+  border-radius: 8px;
+  padding: 0.5rem 0.65rem;
+  margin: 0.5rem 0;
+  font-size: 0.88rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
