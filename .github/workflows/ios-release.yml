@@ -6,7 +6,7 @@
 # macOS minutes cost 10x: the ubuntu `web` job runs the tests and the web build, the macOS job only syncs,
 # archives and uploads. Missing secrets never fail the run: `config` reports them (warning annotations)
 # and skips what needs them. Secret names (docs/native-apps.md "Secrets"):
-#   VITE_SUPABASE_URL[_DEV|_PROD], VITE_SUPABASE_ANON_KEY[_DEV|_PROD]          (required to build at all)
+#   prod: VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY; dev: VITE_SUPABASE_URL_DEV, VITE_SUPABASE_ANON_KEY_DEV (required)
 #   VITE_GOOGLE_WEB_CLIENT_ID_DEV|_PROD, VITE_GOOGLE_IOS_CLIENT_ID_DEV|_PROD   (optional: Google sign-in)
 #   GOOGLE_SERVICE_INFO_PLIST_DEV|_PROD (base64)                               (optional: turns push on)
 #   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_CONTENT (base64 .p8)                    (TestFlight)
@@ -45,8 +45,10 @@ jobs:
       can_upload: ${{ steps.check.outputs.can_upload }}
     env:
       ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
-      HAS_SUPABASE_URL: ${{ ((github.ref_name == 'main' && secrets.VITE_SUPABASE_URL_PROD || '') || (github.ref_name != 'main' && secrets.VITE_SUPABASE_URL_DEV || '') || secrets.VITE_SUPABASE_URL) != '' }}
-      HAS_SUPABASE_KEY: ${{ ((github.ref_name == 'main' && secrets.VITE_SUPABASE_ANON_KEY_PROD || '') || (github.ref_name != 'main' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '') || secrets.VITE_SUPABASE_ANON_KEY) != '' }}
+      # prod: the existing unsuffixed secrets are the prod values (the URL is also in config/prod.env).
+      # dev: only the _DEV secrets; a dev app must never silently talk to the prod project.
+      HAS_SUPABASE_URL: ${{ github.ref_name == 'main' || secrets.VITE_SUPABASE_URL_DEV != '' }}
+      HAS_SUPABASE_KEY: ${{ ((github.ref_name == 'main' && secrets.VITE_SUPABASE_ANON_KEY || '') || (github.ref_name != 'main' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '')) != '' }}
       HAS_GOOGLE_IOS: ${{ ((github.ref_name == 'main' && secrets.VITE_GOOGLE_IOS_CLIENT_ID_PROD || '') || (github.ref_name != 'main' && secrets.VITE_GOOGLE_IOS_CLIENT_ID_DEV || '')) != '' }}
       HAS_PLIST: ${{ ((github.ref_name == 'main' && secrets.GOOGLE_SERVICE_INFO_PLIST_PROD || '') || (github.ref_name != 'main' && secrets.GOOGLE_SERVICE_INFO_PLIST_DEV || '')) != '' }}
       HAS_ASC_KEY_ID: ${{ secrets.ASC_KEY_ID != '' }}
@@ -58,7 +60,8 @@ jobs:
           echo "env_name=$ENV_NAME" >> "$GITHUB_OUTPUT"
           build=true; upload=true
           if [ "$HAS_SUPABASE_URL" != true ] || [ "$HAS_SUPABASE_KEY" != true ]; then
-            echo "::warning title=iOS build skipped::Missing VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY (or the _${ENV_NAME^^} variants)."
+            if [ "$ENV_NAME" = prod ]; then miss="VITE_SUPABASE_ANON_KEY"; else miss="VITE_SUPABASE_URL_DEV / VITE_SUPABASE_ANON_KEY_DEV (dev apps never fall back to the prod project)"; fi
+            echo "::warning title=iOS build skipped::Missing $miss."
             build=false
           fi
           [ "$HAS_GOOGLE_IOS" = true ] || echo "::warning title=Google sign-in off::VITE_GOOGLE_IOS_CLIENT_ID_${ENV_NAME^^} not set: the app shows Sign in with Apple and email only."
@@ -96,8 +99,8 @@ jobs:
       # Real env vars override config/<env>.env (vite.config.js). Public values only.
       - name: Build the web app (config/${{ env.ENV_NAME }}.env)
         env:
-          VITE_SUPABASE_URL: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_URL_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_URL_DEV || '') || secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_ANON_KEY_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '') || secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_URL || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_URL_DEV || '') }}
+          VITE_SUPABASE_ANON_KEY: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_ANON_KEY || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '') }}
           VITE_GOOGLE_WEB_CLIENT_ID: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV || '') }}
           # Optional repo variables (not secrets): API/share origin while the aviz.co.il routes are not live,
           # e.g. APP_ORIGIN_PROD=https://senders-ops.ilay-zloof.workers.dev. Empty = config/<env>.env.
@@ -165,7 +168,17 @@ jobs:
         env:
           PLIST_B64: ${{ (env.ENV_NAME == 'prod' && secrets.GOOGLE_SERVICE_INFO_PLIST_PROD || '') || (env.ENV_NAME == 'dev' && secrets.GOOGLE_SERVICE_INFO_PLIST_DEV || '') }}
         run: |
-          if [ -n "$PLIST_B64" ]; then printf '%s' "$PLIST_B64" | base64 -d > ios/App/App/GoogleService-Info.plist; fi
+          f=ios/App/App/GoogleService-Info.plist
+          if [ -n "$PLIST_B64" ]; then
+            printf '%s' "$PLIST_B64" | base64 -d > "$f"
+            # Sanity check against senders-aviz (249607581768) and this bundle id; prints match/no-match only.
+            ok=match
+            [ "$(plutil -extract PROJECT_ID raw "$f" 2>/dev/null)" = senders-aviz ] || ok="NO MATCH"
+            [ "$(plutil -extract GCM_SENDER_ID raw "$f" 2>/dev/null)" = 249607581768 ] || ok="NO MATCH"
+            [ "$(plutil -extract BUNDLE_ID raw "$f" 2>/dev/null)" = "$APP_IDENTIFIER" ] || ok="NO MATCH"
+            echo "GoogleService-Info.plist: $ok"
+            [ "$ok" = match ] || echo "::warning title=GoogleService-Info.plist::not for senders-aviz / $APP_IDENTIFIER"
+          fi
 
       - name: Capacitor sync
         env:

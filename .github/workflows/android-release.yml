@@ -6,7 +6,7 @@
 # Missing secrets never fail the run: the `config` job reports what is missing (warning annotations) and
 # the steps/jobs that need them are skipped. Secret names (values never in the repo), see the
 # docs/native-apps.md "Secrets" table:
-#   VITE_SUPABASE_URL[_DEV|_PROD], VITE_SUPABASE_ANON_KEY[_DEV|_PROD]  (required to build at all)
+#   prod: VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY; dev: VITE_SUPABASE_URL_DEV, VITE_SUPABASE_ANON_KEY_DEV (required)
 #   VITE_GOOGLE_WEB_CLIENT_ID_DEV|_PROD                                (optional: Google sign-in)
 #   GOOGLE_SERVICES_JSON_DEV|_PROD (base64 google-services.json)       (optional: push)
 #   ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD, ANDROID_KEY_PASSWORD, ANDROID_KEY_ALIAS (signed AAB)
@@ -48,8 +48,10 @@ jobs:
       can_upload: ${{ steps.check.outputs.can_upload }}
     env:
       ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
-      HAS_SUPABASE_URL: ${{ ((github.ref_name == 'main' && secrets.VITE_SUPABASE_URL_PROD || '') || (github.ref_name != 'main' && secrets.VITE_SUPABASE_URL_DEV || '') || secrets.VITE_SUPABASE_URL) != '' }}
-      HAS_SUPABASE_KEY: ${{ ((github.ref_name == 'main' && secrets.VITE_SUPABASE_ANON_KEY_PROD || '') || (github.ref_name != 'main' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '') || secrets.VITE_SUPABASE_ANON_KEY) != '' }}
+      # prod: the existing unsuffixed secrets are the prod values (the URL is also in config/prod.env).
+      # dev: only the _DEV secrets; a dev app must never silently talk to the prod project.
+      HAS_SUPABASE_URL: ${{ github.ref_name == 'main' || secrets.VITE_SUPABASE_URL_DEV != '' }}
+      HAS_SUPABASE_KEY: ${{ ((github.ref_name == 'main' && secrets.VITE_SUPABASE_ANON_KEY || '') || (github.ref_name != 'main' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '')) != '' }}
       HAS_GOOGLE_WEB: ${{ ((github.ref_name == 'main' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || '') || (github.ref_name != 'main' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV || '')) != '' }}
       HAS_GOOGLE_SERVICES: ${{ ((github.ref_name == 'main' && secrets.GOOGLE_SERVICES_JSON_PROD || '') || (github.ref_name != 'main' && secrets.GOOGLE_SERVICES_JSON_DEV || '')) != '' }}
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
@@ -63,7 +65,8 @@ jobs:
           echo "env_name=$ENV_NAME" >> "$GITHUB_OUTPUT"
           build=true; sign=true; upload=true
           if [ "$HAS_SUPABASE_URL" != true ] || [ "$HAS_SUPABASE_KEY" != true ]; then
-            echo "::warning title=Android build skipped::Missing VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY (or the _${ENV_NAME^^} variants)."
+            if [ "$ENV_NAME" = prod ]; then miss="VITE_SUPABASE_ANON_KEY"; else miss="VITE_SUPABASE_URL_DEV / VITE_SUPABASE_ANON_KEY_DEV (dev apps never fall back to the prod project)"; fi
+            echo "::warning title=Android build skipped::Missing $miss."
             build=false
           fi
           [ "$HAS_GOOGLE_WEB" = true ] || echo "::warning title=Google sign-in off::VITE_GOOGLE_WEB_CLIENT_ID_${ENV_NAME^^} not set: the app hides the Google button."
@@ -122,6 +125,14 @@ jobs:
         run: |
           if [ -n "$GOOGLE_SERVICES_B64" ]; then
             printf '%s' "$GOOGLE_SERVICES_B64" | base64 -d > android/app/google-services.json
+            # Sanity check against the Firebase project senders-aviz (249607581768); prints match/no-match only.
+            node -e '
+              const j = require("./android/app/google-services.json");
+              const okProject = j.project_info?.project_id === "senders-aviz" && j.project_info?.project_number === "249607581768";
+              const okApp = (j.client || []).some((c) => c.client_info?.android_client_info?.package_name === process.env.APP_ID);
+              console.log(`google-services.json: project ${okProject ? "match" : "NO MATCH"}, app ${okApp ? "match" : "NO MATCH"}`);
+              if (!okProject || !okApp) console.log("::warning title=google-services.json::not for senders-aviz / " + process.env.APP_ID);
+            '
             echo "VITE_PUSH_ENABLED=true" >> "$GITHUB_ENV"
           else
             echo "VITE_PUSH_ENABLED=false" >> "$GITHUB_ENV"
@@ -130,8 +141,8 @@ jobs:
       # Real env vars override config/<env>.env (vite.config.js). Public values only.
       - name: Build the web app (config/${{ env.ENV_NAME }}.env)
         env:
-          VITE_SUPABASE_URL: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_URL_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_URL_DEV || '') || secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_ANON_KEY_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '') || secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_URL || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_URL_DEV || '') }}
+          VITE_SUPABASE_ANON_KEY: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_ANON_KEY || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '') }}
           VITE_GOOGLE_WEB_CLIENT_ID: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV || '') }}
           # Optional repo variables (not secrets): API/share origin while the aviz.co.il routes are not live,
           # e.g. APP_ORIGIN_PROD=https://senders-ops.ilay-zloof.workers.dev. Empty = config/<env>.env.
