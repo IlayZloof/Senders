@@ -837,6 +837,10 @@ export async function signOut() {
   if (isNative()) {
     try {
       const { nativeSignOut } = await loadNativeAuth();
+      if (String(import.meta.env.VITE_PUSH_ENABLED || '') === 'true') {
+        const push = await import('./native/push.js');
+        await push.unregisterPushToken(supabase).catch(() => {});
+      }
       await nativeSignOut();
     } catch {
       /* native session cleanup is best effort */

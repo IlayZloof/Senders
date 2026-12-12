@@ -7,6 +7,7 @@ import {
 } from './js/map-link.js';
 import { HttpError } from './server/supabase.js';
 import { handleAccountDelete } from './server/account.js';
+import { handlePushRegister, handlePushSend, handlePushWebhook } from './server/push.js';
 
 const MAX_REDIRECTS = 5;
 const MAX_URL_LEN = 2048;
@@ -58,7 +59,7 @@ export function corsHeaders(request, env, { strict = false } = {}) {
   const allowed = origin && allowedOrigins(env).has(origin);
   const headers = {
     'access-control-allow-methods': 'POST, OPTIONS',
-    'access-control-allow-headers': 'content-type, authorization',
+    'access-control-allow-headers': 'content-type, authorization, x-push-secret',
     'access-control-max-age': '86400',
   };
   if (allowed) {
@@ -358,6 +359,9 @@ function isMapsResolvePath(pathname) {
  */
 export const API_ROUTES = {
   '/api/account/delete': handleAccountDelete,
+  '/api/push/register': handlePushRegister,
+  '/api/push/send': handlePushSend,
+  '/api/push/webhook': handlePushWebhook,
 };
 
 export async function handleApi(request, env, handler, ctx) {

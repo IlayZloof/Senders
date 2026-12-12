@@ -1,6 +1,6 @@
 import { APP_VERSION } from './version.js';
 import { shouldReloadForVersion, isSoftKeyboardOpen, visualViewportBottomShift } from './data-guards.js';
-import { getSession, invalidateSessionCache, signOut, isAdmin, hasApprovedAccess, isWaitingAccess, getUnreadNotificationCount, buildLoginUrl } from './store.js';
+import { getSession, invalidateSessionCache, signOut, isAdmin, hasApprovedAccess, isWaitingAccess, getUnreadNotificationCount, buildLoginUrl, callWorkerApi } from './store.js';
 import { prefetchReelsShellAndFeed } from './reels-prefetch.js';
 import { initFooter } from './footer.js';
 import { initThemeControl } from './theme.js';
@@ -241,7 +241,24 @@ function bindAccessClickGuard() {
   }, true);
 }
 
+/**
+ * Push registration in the iOS/Android app for any signed-in account (also while waiting for
+ * approval, so "your account was approved" can reach them). js/native/push.js decides whether push
+ * is enabled for this build (VITE_PUSH_ENABLED).
+ */
+function maybeInitPush(session) {
+  if (!isNative() || !session?.user?.id || !session?.accessToken) return;
+  if (String(import.meta.env.VITE_PUSH_ENABLED || '') !== 'true') return;
+  import('./native/push.js')
+    .then((m) => m.initPush({
+      userId: session.user.id,
+      sendToken: (body) => callWorkerApi('/api/push/register', body),
+    }))
+    .catch(() => {});
+}
+
 function applyAccessChrome(session) {
+  maybeInitPush(session);
   const admin = Boolean(session?.profile && isAdmin(session.profile, session.user));
   const approved = admin || hasApprovedAccess(session?.profile, session?.user);
   const waiting = isWaitingAccess(session?.profile, session?.user);
