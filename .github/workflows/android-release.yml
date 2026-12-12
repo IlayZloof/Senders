@@ -48,10 +48,10 @@ jobs:
       can_upload: ${{ steps.check.outputs.can_upload }}
     env:
       ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
-      HAS_SUPABASE_URL: ${{ (github.ref_name == 'main' && secrets.VITE_SUPABASE_URL_PROD || secrets.VITE_SUPABASE_URL_DEV || secrets.VITE_SUPABASE_URL) != '' }}
-      HAS_SUPABASE_KEY: ${{ (github.ref_name == 'main' && secrets.VITE_SUPABASE_ANON_KEY_PROD || secrets.VITE_SUPABASE_ANON_KEY_DEV || secrets.VITE_SUPABASE_ANON_KEY) != '' }}
-      HAS_GOOGLE_WEB: ${{ (github.ref_name == 'main' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV) != '' }}
-      HAS_GOOGLE_SERVICES: ${{ (github.ref_name == 'main' && secrets.GOOGLE_SERVICES_JSON_PROD || secrets.GOOGLE_SERVICES_JSON_DEV) != '' }}
+      HAS_SUPABASE_URL: ${{ ((github.ref_name == 'main' && secrets.VITE_SUPABASE_URL_PROD || '') || (github.ref_name != 'main' && secrets.VITE_SUPABASE_URL_DEV || '') || secrets.VITE_SUPABASE_URL) != '' }}
+      HAS_SUPABASE_KEY: ${{ ((github.ref_name == 'main' && secrets.VITE_SUPABASE_ANON_KEY_PROD || '') || (github.ref_name != 'main' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '') || secrets.VITE_SUPABASE_ANON_KEY) != '' }}
+      HAS_GOOGLE_WEB: ${{ ((github.ref_name == 'main' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || '') || (github.ref_name != 'main' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV || '')) != '' }}
+      HAS_GOOGLE_SERVICES: ${{ ((github.ref_name == 'main' && secrets.GOOGLE_SERVICES_JSON_PROD || '') || (github.ref_name != 'main' && secrets.GOOGLE_SERVICES_JSON_DEV || '')) != '' }}
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
       HAS_STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD != '' }}
       HAS_KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
@@ -118,7 +118,7 @@ jobs:
 
       - name: Firebase config for push (optional)
         env:
-          GOOGLE_SERVICES_B64: ${{ env.ENV_NAME == 'prod' && secrets.GOOGLE_SERVICES_JSON_PROD || secrets.GOOGLE_SERVICES_JSON_DEV }}
+          GOOGLE_SERVICES_B64: ${{ (env.ENV_NAME == 'prod' && secrets.GOOGLE_SERVICES_JSON_PROD || '') || (env.ENV_NAME == 'dev' && secrets.GOOGLE_SERVICES_JSON_DEV || '') }}
         run: |
           if [ -n "$GOOGLE_SERVICES_B64" ]; then
             printf '%s' "$GOOGLE_SERVICES_B64" | base64 -d > android/app/google-services.json
@@ -130,12 +130,12 @@ jobs:
       # Real env vars override config/<env>.env (vite.config.js). Public values only.
       - name: Build the web app (config/${{ env.ENV_NAME }}.env)
         env:
-          VITE_SUPABASE_URL: ${{ env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_URL_PROD || secrets.VITE_SUPABASE_URL_DEV || secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_ANON_KEY_PROD || secrets.VITE_SUPABASE_ANON_KEY_DEV || secrets.VITE_SUPABASE_ANON_KEY }}
-          VITE_GOOGLE_WEB_CLIENT_ID: ${{ env.ENV_NAME == 'prod' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV }}
+          VITE_SUPABASE_URL: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_URL_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_URL_DEV || '') || secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_SUPABASE_ANON_KEY_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_SUPABASE_ANON_KEY_DEV || '') || secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_GOOGLE_WEB_CLIENT_ID: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV || '') }}
           # Optional repo variables (not secrets): API/share origin while the aviz.co.il routes are not live,
           # e.g. APP_ORIGIN_PROD=https://senders-ops.ilay-zloof.workers.dev. Empty = config/<env>.env.
-          VITE_APP_ORIGIN: ${{ env.ENV_NAME == 'prod' && vars.APP_ORIGIN_PROD || vars.APP_ORIGIN_DEV }}
+          VITE_APP_ORIGIN: ${{ (env.ENV_NAME == 'prod' && vars.APP_ORIGIN_PROD || '') || (env.ENV_NAME == 'dev' && vars.APP_ORIGIN_DEV || '') }}
         run: |
           npx vite build --mode "$ENV_NAME"
           # Release check; placeholders (e.g. Google client id not configured yet) only warn on Android,
