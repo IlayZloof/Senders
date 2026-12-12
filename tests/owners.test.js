@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { OWNER_EMAILS, isOwnerEmail, isVerifiedOwner } from '../js/owners.js';
+import { parseEmailList, ownerEntries, APPROVE_FILE, ADMIN_FILE } from '../scripts/approve-owners.mjs';
 
 function rulesOwnerList() {
   const rules = readFileSync('firestore.rules', 'utf8');
@@ -35,5 +36,25 @@ describe('owner auto-approval list', () => {
     expect(isVerifiedOwner({ email: 'ilay.zloof@gmail.com', emailVerified: true })).toBe(true);
     expect(isVerifiedOwner({ email: 'ilay.zloof@gmail.com', emailVerified: false })).toBe(false);
     expect(isVerifiedOwner(null)).toBe(false);
+  });
+});
+
+describe('approve-owners email files (ops/*.txt)', () => {
+  it('parses one email per line, # comments, blanks, case and duplicates', () => {
+    expect(parseEmailList('# c\n\n A@B.co # x\na@b.co\nc@d.io\n')).toEqual(['a@b.co', 'c@d.io']);
+    expect(() => parseEmailList('a@b.co c@d.io')).toThrow(/line 1/);
+    expect(() => parseEmailList('not-an-email')).toThrow(/line 1/);
+  });
+
+  it('admins are approved too and flagged', () => {
+    expect(ownerEntries(['a@b.co'], ['c@d.io'])).toEqual([
+      { email: 'a@b.co', n: 1, admin: false },
+      { email: 'c@d.io', n: 2, admin: true },
+    ]);
+  });
+
+  it('the committed files parse', () => {
+    expect(parseEmailList(readFileSync(APPROVE_FILE, 'utf8')).length).toBeGreaterThan(0);
+    expect(parseEmailList(readFileSync(ADMIN_FILE, 'utf8')).length).toBeGreaterThan(0);
   });
 });

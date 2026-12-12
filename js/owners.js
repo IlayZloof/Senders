@@ -1,7 +1,9 @@
 /**
- * Owner accounts that are approved automatically at sign-up (no admin needed), as long as the
- * sign-in email is verified. The same list is hardcoded in firestore.rules (isOwnerEmail()), which is
- * what actually enforces it; tests/owners.test.js checks that both lists match.
+ * THE client list of owner accounts that are approved automatically at sign-up (no admin needed), as
+ * long as the sign-in email is verified. No other client file may hardcode it. Copies that must stay
+ * equal (tests/owners.test.js fails otherwise): firestore.rules isOwnerEmail() (what actually enforces
+ * it) and wrangler.jsonc AUTO_APPROVE_EMAILS (prod + env.dev). How to add an owner:
+ * docs/native-apps.md "Owners and admins".
  *
  * Owners only get status 'active' from the client. The admin role (profiles/{uid}/private/authority)
  * stays server-only (Worker: OWNER_EMAILS = superadmin, AUTO_APPROVE_EMAILS = active).

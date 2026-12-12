@@ -413,6 +413,41 @@ Distribution certificate can serve both: the Senders `IOS_DIST_CERT_*` secrets m
 (Push Notifications, Sign in with Apple), otherwise the export fails on the entitlements. Until the two secrets
 and both profiles exist, `ios-release.yml` skips the macOS job with a warning.
 
+## Owners and admins
+
+**Auto-approve at sign-up (owners).** A verified owner email is `active` from the first sign-in, without an admin
+and without the Worker. The list exists in three places that must stay equal (`tests/owners.test.js` fails otherwise):
+
+| Where | What |
+|---|---|
+| `js/owners.js` `OWNER_EMAILS` | The **single client list** (no other client file hardcodes it) |
+| `firestore.rules` `isOwnerEmail()` | The enforcing copy, marked `OWNER AUTO-APPROVE LIST (rules copy)` |
+| `wrangler.jsonc` `AUTO_APPROVE_EMAILS` (top level = prod, `env.dev`) | Worker bootstrap: verified owner → `active` |
+
+`wrangler.jsonc` `OWNER_EMAILS` (both envs) is separate: verified emails that are always `superadmin`.
+
+To add an owner:
+
+1. Add the email to `js/owners.js`, to the list in `firestore.rules` `isOwnerEmail()`, and to `AUTO_APPROVE_EMAILS`
+   in both envs of `wrangler.jsonc` (and to `OWNER_EMAILS` if they must be superadmin; the test pins that list too,
+   update it).
+2. `npm test`.
+3. Deploy the rules: push a commit whose head message contains `[rules]` (`firestore-rules.yml`), or
+   `npm run deploy-rules -- --project dev|prod`.
+4. The Worker vars go out with the next Worker deploy (push to `dev` / `main`).
+
+**Approving existing accounts (`scripts/approve-owners.mjs`).** For accounts that already exist (e.g. after the
+migration). Edit the lists, one email per line, `#` starts a comment:
+
+- `ops/approve-emails.txt`: set `profiles/{uid}.status = 'active'`.
+- `ops/admin-emails.txt`: also `is_admin = true` and `private/authority.role = 'superadmin'` (admins are approved too).
+
+Then push a commit whose **head** commit message contains `[approve-owners]`. `.github/workflows/approve-owners.yml`
+runs the script for prod and dev (secrets `FIREBASE_SERVICE_ACCOUNT_PROD` / `_DEV`; manual dispatch works too).
+The script is idempotent, only touches the listed users, never creates a document (a missing profile or
+authority doc is skipped and logged) and logs uids and status/role changes only, no emails. Locally:
+`SA_JSON="$(cat sa.json)" node scripts/approve-owners.mjs --project dev --dry-run`.
+
 ## Secrets and access
 
 None of these values are in the repo. The Firebase **web** config and the Google OAuth client ids are public and

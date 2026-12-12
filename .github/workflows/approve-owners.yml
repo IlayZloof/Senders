@@ -1,4 +1,5 @@
-# One-off, idempotent owner approval (scripts/approve-owners.mjs). Two hardcoded emails only.
+# Idempotent owner approval (scripts/approve-owners.mjs): only the users listed in ops/approve-emails.txt
+# and ops/admin-emails.txt; never creates documents. docs/native-apps.md "Owners and admins".
 # Runs on a push whose head commit message contains [approve-owners], or on dispatch.
 name: Approve owners
 on:

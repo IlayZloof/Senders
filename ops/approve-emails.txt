@@ -1,0 +1,4 @@
+# Accounts that scripts/approve-owners.mjs sets to status 'active' (one email per line, # = comment).
+# Run: push a commit whose head message contains the approve-owners marker (docs/native-apps.md "Owners and admins").
+avizaviz@gmail.com
+ilay.zloof@gmail.com

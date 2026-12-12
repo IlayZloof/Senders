@@ -35,8 +35,11 @@ service cloud.firestore {
     function createdNow(data, key) { return data[key] == request.time; }
     function changedOnly(keys) { return newData().diff(resource.data).affectedKeys().hasOnly(keys); }
     function owner(field) { return signedIn() && resource.data.get(field, '') == me(); }
-    // Auto-approved owners (same list as js/owners.js; tests/owners.test.js keeps them in sync).
-    // Only status 'active' on their own profile; is_admin and private/authority stay server-only.
+    // ===== OWNER AUTO-APPROVE LIST (rules copy) =====
+    // Must equal js/owners.js OWNER_EMAILS (the single client list) and wrangler.jsonc AUTO_APPROVE_EMAILS
+    // (both envs); tests/owners.test.js fails otherwise. Adding an owner: docs/native-apps.md
+    // "Owners and admins". Only status 'active' on their own profile; is_admin and private/authority
+    // stay server-only.
     function isOwnerEmail() {
       return signedIn()
         && request.auth.token.get('email', '').lower() in ['ilay.zloof@gmail.com', 'avizaviz@gmail.com']
