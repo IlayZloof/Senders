@@ -6,11 +6,11 @@
 # Missing secrets never fail the run: the `config` job reports what is missing (warning annotations) and
 # the steps/jobs that need them are skipped. Secret names (values never in the repo), see the
 # docs/native-apps.md "Secrets" table:
-#   Firebase web config: NOT secrets, read from config/<env>.env (VITE_FIREBASE_*). An environment whose
-#   values are still __MISSING_ placeholders (dev until its Firebase project exists) is skipped with a
-#   warning; a dev app never falls back to the prod project.
-#   VITE_GOOGLE_WEB_CLIENT_ID_DEV|_PROD                                (optional: Google sign-in)
-#   GOOGLE_SERVICES_JSON_DEV|_PROD (base64 google-services.json)       (optional: push)
+#   Firebase web config + Google client ids: NOT secrets, read from config/<env>.env (VITE_FIREBASE_*,
+#   VITE_GOOGLE_*_CLIENT_ID). dev = senders-aviz-dev (1080770441179), prod = senders-aviz (249607581768).
+#   An environment whose values are __MISSING_ placeholders is skipped with a warning; a dev app never
+#   falls back to the prod project.
+#   GOOGLE_SERVICES_JSON_DEV|_PROD (base64 google-services.json, never committed)  (optional: push)
 #   ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD, ANDROID_KEY_PASSWORD, ANDROID_KEY_ALIAS (signed AAB)
 #   PLAY_SERVICE_ACCOUNT_JSON                                          (Play upload)
 # versionCode = max(1010, 1000 + 10*run_number + run_attempt) (scripts/android-version.mjs).
@@ -52,7 +52,6 @@ jobs:
       can_upload: ${{ steps.check.outputs.can_upload }}
     env:
       ENV_NAME: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
-      HAS_GOOGLE_WEB: ${{ ((github.ref_name == 'main' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || '') || (github.ref_name != 'main' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV || '')) != '' }}
       HAS_GOOGLE_SERVICES: ${{ ((github.ref_name == 'main' && secrets.GOOGLE_SERVICES_JSON_PROD || '') || (github.ref_name != 'main' && secrets.GOOGLE_SERVICES_JSON_DEV || '')) != '' }}
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
       HAS_STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD != '' }}
@@ -77,7 +76,6 @@ jobs:
             echo "::warning title=Android build skipped::config/${ENV_NAME}.env Firebase values are placeholders ($miss). Create the ${ENV_NAME} Firebase project and fill them in; dev apps never fall back to the prod project."
             build=false
           fi
-          [ "$HAS_GOOGLE_WEB" = true ] || echo "::warning title=Google sign-in off::VITE_GOOGLE_WEB_CLIENT_ID_${ENV_NAME^^} not set: the app hides the Google button."
           [ "$HAS_GOOGLE_SERVICES" = true ] || echo "::warning title=Push off::GOOGLE_SERVICES_JSON_${ENV_NAME^^} not set: the app is built without push notifications."
           missing=""
           for v in KEYSTORE STORE_PW KEY_PW ALIAS; do
@@ -133,37 +131,40 @@ jobs:
         run: |
           if [ -n "$GOOGLE_SERVICES_B64" ]; then
             printf '%s' "$GOOGLE_SERVICES_B64" | base64 -d > android/app/google-services.json
-            # Sanity check against config/<env>.env's Firebase project (prod: senders-aviz / 249607581768);
-            # prints match/no-match only.
+            # Sanity check: dev must be senders-aviz-dev / 1080770441179, prod senders-aviz / 249607581768
+            # (and equal to config/<env>.env), with a client for this package. Prints match/no-match only;
+            # a file for the wrong project or app fails the build (a dev app must never use prod's Firebase).
             node --input-type=module -e '
               import fs from "node:fs";
               import { parseEnvFile } from "./scripts/firebase-config-status.mjs";
+              const expected = { dev: ["senders-aviz-dev", "1080770441179"], prod: ["senders-aviz", "249607581768"] }[process.env.ENV_NAME];
               const cfg = parseEnvFile(fs.readFileSync(`config/${process.env.ENV_NAME}.env`, "utf8"));
               const j = JSON.parse(fs.readFileSync("android/app/google-services.json", "utf8"));
-              const okProject = j.project_info?.project_id === cfg.VITE_FIREBASE_PROJECT_ID && j.project_info?.project_number === cfg.VITE_FIREBASE_MESSAGING_SENDER_ID;
+              const id = j.project_info?.project_id, num = j.project_info?.project_number;
+              const okProject = id === expected[0] && num === expected[1] && id === cfg.VITE_FIREBASE_PROJECT_ID && num === cfg.VITE_FIREBASE_MESSAGING_SENDER_ID;
               const okApp = (j.client || []).some((c) => c.client_info?.android_client_info?.package_name === process.env.APP_ID);
               console.log(`google-services.json: project ${okProject ? "match" : "NO MATCH"}, app ${okApp ? "match" : "NO MATCH"}`);
-              if (!okProject || !okApp) console.log(`::warning title=google-services.json::not for ${cfg.VITE_FIREBASE_PROJECT_ID} / ${process.env.APP_ID}`);
+              if (!okProject || !okApp) {
+                console.log(`::error title=google-services.json::GOOGLE_SERVICES_JSON_${process.env.ENV_NAME.toUpperCase()} is not for ${expected[0]} / ${process.env.APP_ID}`);
+                process.exit(1);
+              }
             '
             echo "VITE_PUSH_ENABLED=true" >> "$GITHUB_ENV"
           else
             echo "VITE_PUSH_ENABLED=false" >> "$GITHUB_ENV"
           fi
 
-      # VITE_FIREBASE_* come from config/<env>.env (public web config, committed). Real env vars override
-      # config/<env>.env (vite.config.js). Public values only.
+      # VITE_FIREBASE_* and VITE_GOOGLE_*_CLIENT_ID come from config/<env>.env (public, committed). Real env
+      # vars override config/<env>.env (vite.config.js). Public values only.
       - name: Build the web app (config/${{ env.ENV_NAME }}.env)
         env:
-          VITE_GOOGLE_WEB_CLIENT_ID: ${{ (env.ENV_NAME == 'prod' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_PROD || '') || (env.ENV_NAME == 'dev' && secrets.VITE_GOOGLE_WEB_CLIENT_ID_DEV || '') }}
           # Optional repo variables (not secrets): API/share origin while the aviz.co.il routes are not live,
           # e.g. APP_ORIGIN_PROD=https://senders-ops.ilay-zloof.workers.dev. Empty = config/<env>.env.
           VITE_APP_ORIGIN: ${{ (env.ENV_NAME == 'prod' && vars.APP_ORIGIN_PROD || '') || (env.ENV_NAME == 'dev' && vars.APP_ORIGIN_DEV || '') }}
         run: |
           npx vite build --mode "$ENV_NAME"
-          # Release check; placeholders (e.g. Google client id not configured yet) only warn on Android,
-          # where Google sign-in is optional. Secrets / other-environment values always fail.
-          flag=""; [ -n "$VITE_GOOGLE_WEB_CLIENT_ID" ] || flag="--allow-placeholders"
-          node scripts/check-env-bundle.mjs "$ENV_NAME" $flag
+          # Strict release check: secrets, the other environment's values or __MISSING_ placeholders fail.
+          node scripts/check-env-bundle.mjs "$ENV_NAME"
 
       - name: App web bundle + Capacitor sync
         env:
