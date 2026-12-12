@@ -87,6 +87,44 @@ describe.skipIf(!host)('firestore.rules (emulator)', () => {
       await assertFails(updateDoc(doc(db(ALICE), 'profiles', ALICE), { avatar_url: `data:image/png;base64,${'A'.repeat(3000)}` }));
     });
 
+    describe('owner auto-approval (isOwnerEmail)', () => {
+      const ownerDb = (uid, email, verified) =>
+        env.authenticatedContext(uid, { email, email_verified: verified }).firestore();
+      const base = (uid) => ({ id: uid, display_name: 'Own', created_at: serverTimestamp() });
+
+      it('a verified owner creates an active profile; unverified owners and non-owners cannot', async () => {
+        await assertSucceeds(setDoc(doc(ownerDb('o1', 'ilay.zloof@gmail.com', true), 'profiles', 'o1'), { ...base('o1'), status: 'active', is_admin: false }));
+        await assertSucceeds(setDoc(doc(ownerDb('o2', 'AvizAviz@gmail.com', true), 'profiles', 'o2'), { ...base('o2'), status: 'active' }));
+        await assertFails(setDoc(doc(ownerDb('o3', 'ilay.zloof@gmail.com', false), 'profiles', 'o3'), { ...base('o3'), status: 'active' }));
+        await assertFails(setDoc(doc(ownerDb('o4', 'someone@gmail.com', true), 'profiles', 'o4'), { ...base('o4'), status: 'active' }));
+        // ...and only their own profile.
+        await assertFails(setDoc(doc(ownerDb('o5', 'ilay.zloof@gmail.com', true), 'profiles', 'o6'), { ...base('o6'), status: 'active' }));
+      });
+
+      it('a verified owner flips only their own pending -> active (status only)', async () => {
+        await assertFails(updateDoc(doc(ownerDb(PENDING, 'ilay.zloof@gmail.com', false), 'profiles', PENDING), { status: 'active' }));
+        await assertFails(updateDoc(doc(ownerDb(PENDING, 'someone@gmail.com', true), 'profiles', PENDING), { status: 'active' }));
+        await assertFails(updateDoc(doc(ownerDb(PENDING, 'ilay.zloof@gmail.com', true), 'profiles', PENDING), { status: 'active', is_admin: true }));
+        await assertFails(updateDoc(doc(ownerDb(PENDING, 'ilay.zloof@gmail.com', true), 'profiles', PENDING), { status: 'disabled' }));
+        await assertFails(updateDoc(doc(ownerDb(BOB, 'ilay.zloof@gmail.com', true), 'profiles', PENDING), { status: 'active' }));
+        await assertSucceeds(updateDoc(doc(ownerDb(PENDING, 'ilay.zloof@gmail.com', true), 'profiles', PENDING), { status: 'active' }));
+      });
+
+      it('a disabled owner cannot re-activate themselves', async () => {
+        await seed((s) => updateDoc(doc(s, 'profiles', ALICE), { status: 'disabled' }));
+        await assertFails(updateDoc(doc(ownerDb(ALICE, 'ilay.zloof@gmail.com', true), 'profiles', ALICE), { status: 'active' }));
+      });
+
+      it('owners never get is_admin or the authority role from the client', async () => {
+        const o = ownerDb('o7', 'ilay.zloof@gmail.com', true);
+        await assertFails(setDoc(doc(o, 'profiles', 'o7'), { ...base('o7'), status: 'active', is_admin: true }));
+        await assertSucceeds(setDoc(doc(o, 'profiles', 'o7'), { ...base('o7'), status: 'active' }));
+        await assertFails(updateDoc(doc(o, 'profiles', 'o7'), { is_admin: true }));
+        await assertFails(setDoc(doc(o, 'profiles', 'o7', 'private', 'authority'), { role: 'superadmin' }));
+        await assertFails(setDoc(doc(o, 'profiles', 'o7', 'private', 'authority'), { role: 'admin' }));
+      });
+    });
+
     it('the admin role is server-only', async () => {
       await assertFails(setDoc(doc(db(ALICE), 'profiles', ALICE, 'private', 'authority'), { role: 'admin' }));
       await assertFails(setDoc(doc(db(ADMIN), 'profiles', ALICE, 'private', 'authority'), { role: 'admin' }));

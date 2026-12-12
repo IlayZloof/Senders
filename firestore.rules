@@ -2,7 +2,8 @@ rules_version = '2';
 
 // Senders (Firestore), migrated from Supabase (supabase/ = the old SQL schema + RLS, reference only).
 // Data model + who may do what: docs/native-apps.md "Data model (Firestore)". Same file for the dev and
-// prod Firebase projects (scripts/deploy-firestore-rules.mjs), so nothing here trusts an email address.
+// prod Firebase projects (scripts/deploy-firestore-rules.mjs). The only email-based rule is
+// isOwnerEmail(): verified owners may make their own profile 'active' (never admin).
 //
 // Field names stay snake_case as in the Supabase tables (the app and the migration map 1:1);
 // timestamps are Firestore Timestamps, set with serverTimestamp() (== request.time here).
@@ -34,15 +35,22 @@ service cloud.firestore {
     function createdNow(data, key) { return data[key] == request.time; }
     function changedOnly(keys) { return newData().diff(resource.data).affectedKeys().hasOnly(keys); }
     function owner(field) { return signedIn() && resource.data.get(field, '') == me(); }
+    // Auto-approved owners (same list as js/owners.js; tests/owners.test.js keeps them in sync).
+    // Only status 'active' on their own profile; is_admin and private/authority stay server-only.
+    function isOwnerEmail() {
+      return signedIn()
+        && request.auth.token.get('email', '').lower() in ['ilay.zloof@gmail.com', 'avizaviz@gmail.com']
+        && request.auth.token.get('email_verified', false) == true;
+    }
 
     // ---- profiles/{uid}: public profile (signed-in users read it; no email here, see accounts/) ----
     match /profiles/{uid} {
       allow get, list: if signedIn();
-      // Sign-up: my own profile, always pending and never admin (owners are promoted by the Worker).
+      // Sign-up: my own profile, pending (verified owners: may start 'active') and never admin.
       allow create: if signedIn() && uid == me()
         && newData().keys().hasOnly(['id', 'display_name', 'bio', 'avatar_url', 'status', 'is_admin', 'created_at'])
         && newData().id == uid
-        && newData().status == 'pending'
+        && (newData().status == 'pending' || (newData().status == 'active' && isOwnerEmail()))
         && newData().get('is_admin', false) == false
         && str(newData().display_name, 1, 40)
         && optStr(newData(), 'bio', 160)
@@ -54,6 +62,11 @@ service cloud.firestore {
         && str(newData().display_name, 1, 40)
         && optStr(newData(), 'bio', 160)
         && optStr(newData(), 'avatar_url', 2048);
+      // Verified owner approves their own waiting profile: only status, only pending -> active.
+      allow update: if isOwnerEmail() && uid == me()
+        && changedOnly(['status'])
+        && resource.data.get('status', '') == 'pending'
+        && newData().status == 'active';
       allow delete: if false;
 
       // private/authority { role } and anything else private: the Worker writes, owner/admin read.

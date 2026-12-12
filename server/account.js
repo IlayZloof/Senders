@@ -4,7 +4,7 @@
  * POST /api/account/bootstrap  (Firebase ID token)
  *   After sign-in / sign-up. Makes sure profiles/{uid} + accounts/{uid} exist (a new profile is
  *   'pending'), marks a matching invitation used, and promotes OWNER_EMAILS accounts (verified email)
- *   to active superadmin. Replaces the Supabase triggers handle_new_user / mark_invitation_used.
+ *   to active superadmin; AUTO_APPROVE_EMAILS accounts (verified email) become active, not admin. Replaces the Supabase triggers handle_new_user / mark_invitation_used.
  *
  * POST /api/account/delete     (Firebase ID token)  { "confirm": "DELETE" }
  *   In-app account deletion (App Store 5.1.1(v), Play): R2 files, every Firestore document of the
@@ -14,7 +14,7 @@
  * deleteUserData() is shared with the admin "delete user" action (server/admin.js).
  */
 import { HttpError, readJson } from './http.js';
-import { auditWrite, requireCaller, storedRole, ADMIN_ROLES } from './context.js';
+import { auditWrite, isAutoApproveToken, requireCaller, storedRole, ADMIN_ROLES } from './context.js';
 import {
   commitInChunks,
   commitWrites,
@@ -54,6 +54,12 @@ export async function handleAccountBootstrap(request, env) {
     if (write) Object.assign(write.data, { status: 'active', is_admin: true });
     else writes.push({ path: `profiles/${uid}`, data: { status: 'active', is_admin: true }, merge: true });
     profile = { ...profile, status: 'active', is_admin: true };
+  }
+  if (!owner && profile.status === 'pending' && isAutoApproveToken(token, env)) {
+    const write = writes.find((w) => w.path === `profiles/${uid}`);
+    if (write) write.data.status = 'active';
+    else writes.push({ path: `profiles/${uid}`, data: { status: 'active' }, merge: true });
+    profile = { ...profile, status: 'active' };
   }
   if (owner && (await storedRole(sa, uid)) !== 'superadmin') {
     writes.push({ path: `profiles/${uid}/private/authority`, data: { role: 'superadmin' }, merge: true });

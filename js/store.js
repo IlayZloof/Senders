@@ -51,6 +51,7 @@ import {
 } from './data-guards.js';
 
 import { reportMissingSchema } from './missing-feature.js';
+import { isOwnerEmail, isVerifiedOwner } from './owners.js';
 import { apiUrl, isNative, nativePlatform, publicUrl } from './native/platform.js';
 import { configured, firebaseAuth, firebaseDb, readFirebaseConfig, waitForAuthReady } from './firebase.js';
 
@@ -412,7 +413,8 @@ async function ensureProfileForAuthUser(authUser, displayName) {
         display_name: authDisplayName(authUser, displayName).slice(0, PROFILE_NAME_MAX),
         bio: '',
         avatar_url: '',
-        status: 'pending',
+        // Verified owners (js/owners.js, enforced by firestore.rules) start approved.
+        status: isVerifiedOwner(auth?.currentUser) ? 'active' : 'pending',
         is_admin: false,
       };
       await setDoc(doc(db, 'profiles', authUser.id), { ...newProfile, created_at: serverTimestamp() });
@@ -423,7 +425,17 @@ async function ensureProfileForAuthUser(authUser, displayName) {
       }).catch(() => {});
       profile = { ...newProfile, created_at: new Date().toISOString() };
     }
-  } else if (isAdminEmail(email) && (!profile.is_admin || profile.status !== 'active')) {
+  }
+  if (profile?.status === 'pending' && isVerifiedOwner(auth?.currentUser)) {
+    // Owner still waiting (signed up before the auto-approval, or the Worker made it pending):
+    // rules allow exactly pending -> active on the owner's own profile.
+    try {
+      await updateDoc(doc(db, 'profiles', authUser.id), { status: 'active' });
+      profile = { ...profile, status: 'active' };
+    } catch {
+      /* rules refused (e.g. email not verified yet): stays on the waiting page */
+    }
+  } else if (profile && isAdminEmail(email) && (!profile.is_admin || profile.status !== 'active')) {
     try {
       await callWorkerApi('/api/account/bootstrap', {});
       profile = (await getProfile(authUser.id)) || profile;
@@ -433,6 +445,24 @@ async function ensureProfileForAuthUser(authUser, displayName) {
   }
 
   return profile;
+}
+
+/**
+ * Waiting page re-check: an owner who just verified their email (or whose token predates it) gets a
+ * fresh ID token, so the next getSession() can flip their pending profile to active (rules read
+ * email_verified from the token). No-op for everyone else.
+ */
+export async function recheckApproval() {
+  const user = auth?.currentUser;
+  if (user && isOwnerEmail(user.email)) {
+    try {
+      if (!user.emailVerified) await user.reload();
+      if (auth.currentUser?.emailVerified) await auth.currentUser.getIdToken(true);
+    } catch {
+      /* offline: try again on the next check */
+    }
+  }
+  invalidateSessionCache();
 }
 
 // ─── Auth ───

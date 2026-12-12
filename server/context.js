@@ -5,6 +5,8 @@
  *   FIREBASE_SERVICE_ACCOUNT_JSON  secret: service account of THIS environment's Firebase project
  *   FIREBASE_PROJECT_ID            var: senders-aviz (prod) / senders-aviz-dev (dev); must match the service account
  *   OWNER_EMAILS                   var: verified emails that are always admins (superadmin), e.g. ilay.zloof@gmail.com
+ *   AUTO_APPROVE_EMAILS            var: verified emails approved ('active') at sign-up without an admin
+ *                                  (not admins); same list as js/owners.js / firestore.rules isOwnerEmail()
  */
 import { requireToken } from './auth.js';
 import { HttpError } from './http.js';
@@ -36,6 +38,14 @@ export function ownerEmails(env) {
 export function isOwnerToken(token, env) {
   if (token?.email_verified !== true || !token.email) return false;
   return ownerEmails(env).includes(String(token.email).toLowerCase());
+}
+
+/** A verified email listed in AUTO_APPROVE_EMAILS (or OWNER_EMAILS): approved at sign-up. */
+export function isAutoApproveToken(token, env) {
+  if (token?.email_verified !== true || !token.email) return false;
+  const email = String(token.email).toLowerCase();
+  const list = String(env?.AUTO_APPROVE_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
+  return list.includes(email) || ownerEmails(env).includes(email);
 }
 
 export const ADMIN_ROLES = ['admin', 'superadmin'];

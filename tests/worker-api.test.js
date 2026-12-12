@@ -116,6 +116,23 @@ describe('POST /api/account/bootstrap', () => {
     const r2 = await run(g2, call('/api/account/bootstrap', { token: await idToken('own2', { email: 'owner@test.dev', emailVerified: false }) }));
     expect(r2.json).toEqual({ status: 'pending', is_admin: false });
   });
+
+  it('AUTO_APPROVE_EMAILS (verified): active but not admin; unverified stays pending', async () => {
+    const e = env({ AUTO_APPROVE_EMAILS: 'owner@test.dev, friend@test.dev' });
+    const g = fakeGoogle();
+    const r = await run(g, call('/api/account/bootstrap', { token: await idToken('fr', { email: 'Friend@test.dev' }) }), e);
+    expect(r.json).toEqual({ status: 'active', is_admin: false });
+    expect(g.read('profiles/fr')).toMatchObject({ status: 'active', is_admin: false });
+    expect(g.read('profiles/fr/private/authority')).toBeFalsy();
+    // An existing pending profile is approved too.
+    const g2 = fakeGoogle({ docs: baseDocs() });
+    const r2 = await run(g2, call('/api/account/bootstrap', { token: await idToken(NEW, { email: 'friend@test.dev' }) }), e);
+    expect(r2.json).toEqual({ status: 'active', is_admin: false });
+    expect(g2.read(`profiles/${NEW}`)).toMatchObject({ status: 'active', is_admin: false });
+    const g3 = fakeGoogle();
+    const r3 = await run(g3, call('/api/account/bootstrap', { token: await idToken('fr3', { email: 'friend@test.dev', emailVerified: false }) }), e);
+    expect(r3.json).toEqual({ status: 'pending', is_admin: false });
+  });
 });
 
 describe('POST /api/account/delete', () => {
