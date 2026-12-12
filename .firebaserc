@@ -1,0 +1,7 @@
+{
+  "projects": {
+    "default": "senders-aviz",
+    "prod": "senders-aviz",
+    "dev": "__MISSING_DEV_FIREBASE_PROJECT_ID__"
+  }
+}

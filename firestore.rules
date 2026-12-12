@@ -1,0 +1,254 @@
+rules_version = '2';
+
+// Senders (Firestore), migrated from Supabase (supabase/ = the old SQL schema + RLS, reference only).
+// Data model + who may do what: docs/native-apps.md "Data model (Firestore)". Same file for the dev and
+// prod Firebase projects (scripts/deploy-firestore-rules.mjs), so nothing here trusts an email address.
+//
+// Field names stay snake_case as in the Supabase tables (the app and the migration map 1:1);
+// timestamps are Firestore Timestamps, set with serverTimestamp() (== request.time here).
+//
+// Server-only (Worker with the service account, rules are bypassed there): approving/disabling users,
+// roles, publishing a reel, adding a reel comment (it sends a push), deleting reels and accounts,
+// approving/rejecting spots (push), push tokens, marking invitations used.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function profilePath(uid) { return /databases/$(database)/documents/profiles/$(uid); }
+    function authorityPath(uid) { return /databases/$(database)/documents/profiles/$(uid)/private/authority; }
+
+    // Approved = profile status 'active' (Supabase kept the same value). New accounts start 'pending'
+    // (waiting page) until an admin approves them through the Worker.
+    function approved() {
+      return signedIn() && exists(profilePath(me())) && get(profilePath(me())).data.get('status', '') == 'active';
+    }
+    // Admin role: server-only document profiles/{uid}/private/authority { role: 'admin' | 'superadmin' }
+    // (like Freestyle's users/{uid}/private/authority). Clients can never write it. A disabled admin is no admin.
+    function isAdmin() {
+      return approved() && exists(authorityPath(me()))
+        && get(authorityPath(me())).data.get('role', 'user') in ['admin', 'superadmin'];
+    }
+    function newData() { return request.resource.data; }
+    function str(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function optStr(data, key, max) { return !(key in data) || data[key] == null || str(data[key], 0, max); }
+    function createdNow(data, key) { return data[key] == request.time; }
+    function changedOnly(keys) { return newData().diff(resource.data).affectedKeys().hasOnly(keys); }
+    function owner(field) { return signedIn() && resource.data.get(field, '') == me(); }
+
+    // ---- profiles/{uid}: public profile (signed-in users read it; no email here, see accounts/) ----
+    match /profiles/{uid} {
+      allow get, list: if signedIn();
+      // Sign-up: my own profile, always pending and never admin (owners are promoted by the Worker).
+      allow create: if signedIn() && uid == me()
+        && newData().keys().hasOnly(['id', 'display_name', 'bio', 'avatar_url', 'status', 'is_admin', 'created_at'])
+        && newData().id == uid
+        && newData().status == 'pending'
+        && newData().get('is_admin', false) == false
+        && str(newData().display_name, 1, 40)
+        && optStr(newData(), 'bio', 160)
+        && optStr(newData(), 'avatar_url', 2048)
+        && createdNow(newData(), 'created_at');
+      // Edit profile: name, bio, avatar URL (R2, /media/avatars/...). status / is_admin are the server's.
+      allow update: if signedIn() && uid == me()
+        && changedOnly(['display_name', 'bio', 'avatar_url'])
+        && str(newData().display_name, 1, 40)
+        && optStr(newData(), 'bio', 160)
+        && optStr(newData(), 'avatar_url', 2048);
+      allow delete: if false;
+
+      // private/authority { role } and anything else private: the Worker writes, owner/admin read.
+      match /private/{docId} {
+        allow read: if signedIn() && (uid == me() || isAdmin());
+        allow write: if false;
+      }
+    }
+
+    // ---- accounts/{uid}: sign-in email + last login (owner and admins only) ----
+    match /accounts/{uid} {
+      allow get: if signedIn() && (uid == me() || isAdmin());
+      allow list: if isAdmin();
+      allow create: if signedIn() && uid == me()
+        && newData().keys().hasOnly(['email', 'created_at', 'last_login_at'])
+        && newData().get('email', null) == request.auth.token.get('email', null)
+        && createdNow(newData(), 'created_at')
+        && createdNow(newData(), 'last_login_at');
+      allow update: if signedIn() && uid == me()
+        && changedOnly(['email', 'last_login_at'])
+        && newData().get('email', null) == request.auth.token.get('email', null)
+        && newData().last_login_at == request.time;
+      allow delete: if false;
+    }
+
+    // ---- spots/{id}: pending -> approved | rejected (Worker), deleted = admin tombstone ----
+    function spotKeysOk(data) {
+      return data.keys().hasOnly(['id', 'name', 'region', 'lat', 'lng', 'height_min', 'height_max', 'accessibility',
+          'rocks', 'rocks_below', 'depth_known', 'water_depth', 'entry_type', 'season', 'warnings', 'description',
+          'instagram_url', 'image', 'status', 'created_by', 'created_at'])
+        && str(data.name, 1, 120)
+        && data.region in ['north', 'center', 'south']
+        && data.lat is number && data.lng is number
+        && optStr(data, 'description', 4000) && optStr(data, 'warnings', 2000)
+        && optStr(data, 'instagram_url', 500) && optStr(data, 'image', 2048);
+    }
+    match /spots/{id} {
+      allow get, list: if (approved() && resource.data.status in ['approved', 'deleted'])
+        || owner('created_by')
+        || isAdmin();
+      allow create: if (approved() && spotKeysOk(newData()) && newData().id == id
+          && newData().status == 'pending' && newData().created_by == me() && createdNow(newData(), 'created_at'))
+        || isAdmin();
+      allow update, delete: if isAdmin();
+    }
+
+    // ---- admin_notifications/{id}: users notify, admins read/mark read ----
+    match /admin_notifications/{id} {
+      allow read: if isAdmin();
+      allow create: if approved()
+        && newData().keys().hasOnly(['id', 'type', 'title', 'body', 'spot_id', 'user_id', 'read', 'created_at'])
+        && newData().type in ['new_spot', 'report']
+        && newData().read == false
+        && newData().get('user_id', null) in [null, me()]
+        && str(newData().title, 1, 300) && optStr(newData(), 'body', 2000)
+        && createdNow(newData(), 'created_at');
+      allow update: if isAdmin() && changedOnly(['read']);
+      allow delete: if isAdmin();
+    }
+
+    // ---- experiences / jumps (legacy spot log) ----
+    match /experiences/{id} {
+      allow read: if approved();
+      allow create: if approved() && newData().user_id == me()
+        && newData().keys().hasOnly(['id', 'spot_id', 'user_id', 'text', 'rating', 'photos', 'created_at'])
+        && str(newData().text, 1, 4000) && createdNow(newData(), 'created_at');
+      allow delete: if owner('user_id') || isAdmin();
+    }
+    match /jumps/{id} {
+      allow read: if approved();
+      allow create: if approved() && newData().user_id == me()
+        && newData().keys().hasOnly(['id', 'spot_id', 'user_id', 'height', 'notes', 'jumped_at'])
+        && newData().height is number && createdNow(newData(), 'jumped_at');
+      allow delete: if owner('user_id') || isAdmin();
+    }
+
+    // ---- reels: jump_videos + comments / likes / saves ----
+    match /jump_videos/{id} {
+      allow read: if approved();
+      // Publish and delete go through the Worker (R2 object check / cleanup, cascades).
+      allow create, delete: if false;
+      allow update: if ((owner('user_id') && approved()) || isAdmin())
+        && changedOnly(['caption', 'spot_id', 'spot_name'])
+        && str(newData().caption, 0, 200) && str(newData().spot_id, 1, 200) && str(newData().spot_name, 1, 120);
+    }
+    match /jump_video_comments/{id} {
+      allow read: if approved();
+      // Added by the Worker (POST /api/reels/comment), which also pushes the reel's owner.
+      allow create, update: if false;
+      allow delete: if owner('user_id') || isAdmin();
+    }
+    function videoPath(videoId) { return /databases/$(database)/documents/jump_videos/$(videoId); }
+    function reactionOk(id) {
+      return approved()
+        && newData().keys().hasOnly(['video_id', 'user_id', 'created_at'])
+        && newData().user_id == me()
+        && id == newData().video_id + '_' + me()
+        && createdNow(newData(), 'created_at')
+        && exists(videoPath(newData().video_id));
+    }
+    // Id = <video id>_<uid>: one like / save per person (the Supabase primary key).
+    match /jump_video_likes/{id} {
+      allow read: if approved();
+      allow create: if reactionOk(id);
+      allow update: if false;
+      allow delete: if owner('user_id') || isAdmin();
+    }
+    match /jump_video_saves/{id} {
+      allow read: if owner('user_id') || isAdmin();
+      allow create: if reactionOk(id);
+      allow update: if false;
+      allow delete: if owner('user_id') || isAdmin();
+    }
+
+    // ---- community: spot posts + meetups ----
+    match /spot_posts/{id} {
+      allow read: if approved();
+      allow create: if approved() && newData().id == id && newData().user_id == me()
+        && newData().keys().hasOnly(['id', 'spot_id', 'user_id', 'display_name', 'text', 'photo', 'created_at'])
+        && str(newData().text, 0, 2000) && str(newData().display_name, 1, 40)
+        // A photo is a small data URL today (1 MiB document limit).
+        && optStr(newData(), 'photo', 700000)
+        && createdNow(newData(), 'created_at');
+      allow update: if false;
+      allow delete: if owner('user_id') || isAdmin();
+    }
+    match /meetups/{id} {
+      allow read: if approved();
+      allow create: if approved() && newData().id == id && newData().user_id == me()
+        && newData().keys().hasOnly(['id', 'spot_id', 'spot_name', 'user_id', 'display_name', 'meetup_at', 'note', 'created_at'])
+        && newData().meetup_at is timestamp
+        && str(newData().display_name, 1, 40) && optStr(newData(), 'note', 1000)
+        && createdNow(newData(), 'created_at');
+      allow update: if false;
+      allow delete: if owner('user_id') || isAdmin();
+    }
+
+    // ---- admin: invitations + audit log ----
+    match /invitations/{id} {
+      allow read, delete: if isAdmin();
+      allow create: if isAdmin()
+        && newData().keys().hasOnly(['id', 'email', 'invited_by', 'used_at', 'created_at'])
+        && newData().invited_by == me() && newData().used_at == null
+        && str(newData().email, 3, 320) && createdNow(newData(), 'created_at');
+      allow update: if false;
+    }
+    match /audit_log/{id} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && newData().keys().hasOnly(['id', 'admin_user_id', 'action', 'target_user_id', 'details', 'created_at'])
+        && newData().admin_user_id == me()
+        && str(newData().action, 1, 60) && optStr(newData(), 'details', 1000)
+        && createdNow(newData(), 'created_at');
+      allow update, delete: if false;
+    }
+
+    // ---- moderation: reports + blocks (App Store 1.2 / Play UGC) ----
+    match /reports/{id} {
+      allow get, list: if owner('reporter_id') || isAdmin();
+      allow create: if signedIn()
+        && newData().keys().hasOnly(['reporter_id', 'target_type', 'target_id', 'target_user_id', 'reason', 'details',
+            'context', 'status', 'created_at', 'reviewed_by', 'reviewed_at', 'action'])
+        && newData().reporter_id == me()
+        && newData().target_type in ['spot', 'video', 'comment', 'user', 'post']
+        && str(newData().target_id, 1, 200)
+        && newData().reason in ['spam', 'harassment', 'hate', 'sexual', 'violence', 'dangerous', 'false_info', 'other']
+        && optStr(newData(), 'details', 1000)
+        && newData().get('context', {}) is map
+        && newData().status == 'open'
+        && newData().get('reviewed_by', null) == null && newData().get('reviewed_at', null) == null
+        && newData().get('action', null) == null
+        && createdNow(newData(), 'created_at');
+      allow update: if isAdmin()
+        && changedOnly(['status', 'reviewed_by', 'reviewed_at', 'action'])
+        && newData().status in ['actioned', 'dismissed']
+        && newData().reviewed_by == me() && newData().reviewed_at == request.time
+        && optStr(newData(), 'action', 200);
+      allow delete: if isAdmin();
+    }
+    // Id = <blocker>_<blocked>. Private to the blocker; the app hides blocked users' content.
+    match /user_blocks/{id} {
+      allow read, delete: if owner('blocker_id');
+      allow create: if signedIn()
+        && newData().keys().hasOnly(['blocker_id', 'blocked_id', 'created_at'])
+        && newData().blocker_id == me()
+        && newData().blocked_id is string && newData().blocked_id != me()
+        && id == me() + '_' + newData().blocked_id
+        && createdNow(newData(), 'created_at');
+      allow update: if false;
+    }
+
+    // ---- push_tokens/{sha256(token)}: registered by the Worker; the owner may read / forget its own ----
+    match /push_tokens/{id} {
+      allow read, delete: if owner('user_id');
+      allow create, update: if false;
+    }
+  }
+}

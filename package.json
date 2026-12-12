@@ -15,10 +15,13 @@
     "native:prod": "npm run build:prod && node scripts/prepare-native-web.mjs && node scripts/ios-env-xcconfig.mjs prod && SENDERS_ENV=prod cap sync",
     "native:assets": "node scripts/native-assets.mjs",
     "preview": "vite preview",
-    "deploy": "npm run build && mkdir -p .wrangler-tmp && TMPDIR=\"$PWD/.wrangler-tmp\" wrangler deploy --config wrangler.jsonc --no-autoconfig"
+    "deploy": "npm run build && mkdir -p .wrangler-tmp && TMPDIR=\"$PWD/.wrangler-tmp\" wrangler deploy --config wrangler.jsonc --no-autoconfig",
+    "test:rules": "node scripts/test-rules.mjs",
+    "deploy-rules": "node scripts/deploy-firestore-rules.mjs"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.2.0",
+    "@firebase/rules-unit-testing": "^6.0.0",
     "typescript": "^5.9.3",
     "vite": "^6.3.5",
     "vitest": "^3.2.7",
@@ -31,6 +34,8 @@
     "@capacitor/push-notifications": "^9.0.2",
     "@capgo/capacitor-social-login": "^9.0.2",
     "@supabase/supabase-js": "^2.110.2",
+    "firebase": "^13.5.0",
+    "jose": "^6.3.1",
     "leaflet": "^1.9.4"
   }
 }

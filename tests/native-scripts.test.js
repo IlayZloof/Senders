@@ -82,10 +82,20 @@ describe('vite env config', () => {
       const text = readFileSync(new URL(`../config/${name}.env`, import.meta.url), 'utf8');
       const env = parseEnvFile(text);
       expect(env.VITE_ENV).toBe(name);
-      for (const key of ['VITE_APP_ORIGIN', 'VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY', 'VITE_PUSH_ENABLED']) {
+      const firebaseKeys = ['API_KEY', 'AUTH_DOMAIN', 'PROJECT_ID', 'STORAGE_BUCKET', 'MESSAGING_SENDER_ID', 'APP_ID'].map((k) => `VITE_FIREBASE_${k}`);
+      for (const key of ['VITE_APP_ORIGIN', 'VITE_PUSH_ENABLED', ...firebaseKeys]) {
         expect(env[key], `${name} ${key}`).toBeTruthy();
       }
+      expect(Object.keys(env).filter((k) => /SUPABASE/.test(k))).toEqual([]);
       expect(findSecrets(text)).toEqual([]);
+    }
+    // Prod = senders-aviz; dev must never point at the prod project (placeholders until it exists).
+    const prod = parseEnvFile(readFileSync(new URL('../config/prod.env', import.meta.url), 'utf8'));
+    const dev = parseEnvFile(readFileSync(new URL('../config/dev.env', import.meta.url), 'utf8'));
+    expect(prod.VITE_FIREBASE_PROJECT_ID).toBe('senders-aviz');
+    expect(prod.VITE_FIREBASE_MESSAGING_SENDER_ID).toBe('249607581768');
+    for (const key of Object.keys(prod).filter((k) => k.startsWith('VITE_FIREBASE_'))) {
+      expect(dev[key], key).not.toBe(prod[key]);
     }
   });
 });
