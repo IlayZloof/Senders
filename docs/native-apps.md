@@ -54,6 +54,17 @@ setup follows it.
 `.env.local` from secrets), `config/<env>.env`. In the client, values shaped like `__NAME__` count as
 unset (`configured()` in `js/store.js`).
 
+Supabase per environment:
+
+- **prod** = project `rtaqgkaobhecupjzxdex` (`https://rtaqgkaobhecupjzxdex.supabase.co`, in `config/prod.env`).
+  The existing unsuffixed GitHub secrets `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` are the prod values. The
+  web deploys and the prod (`main`) native builds use them. There are no `_PROD` Supabase secrets.
+- **dev** = a separate project that does not exist yet (placeholders in `config/dev.env`). Dev native builds
+  use only `VITE_SUPABASE_URL_DEV` / `VITE_SUPABASE_ANON_KEY_DEV`. If either is missing, the Android/iOS
+  release workflows **skip the dev build with a warning**. A dev app never silently talks to the prod
+  project. The dev **web** deploy (`deploy-dev.yml`) is unchanged: it still builds with the unsuffixed
+  (prod) secrets until the dev project exists.
+
 | Key | Meaning |
 |---|---|
 | `VITE_ENV` | `dev` / `prod` |
@@ -143,12 +154,35 @@ Design:
   - Android gets an FCM token. iOS gets an APNs token.
   - The token goes to Worker `POST /api/push/register`.
   - On sign-out the row is deleted and the device unregisters.
-- **Worker** (`server/push.js`, `server/fcm.js`):
-  - converts iOS APNs tokens to FCM tokens (Instance ID `batchImport`);
+- **Worker** (`server/push.js`, `server/fcm.js`, `server/apns.js`):
+  - iOS APNs tokens: when the `APNS_*` Worker secrets are set, they are stored raw and sent **directly via
+    APNs** (see below). Otherwise they are converted to FCM tokens with the Instance ID `batchImport` API;
   - stores the tokens in `push_tokens` (migration 026; the owner can read and delete their rows);
-  - sends with **FCM HTTP v1**, using an OAuth token signed from `FIREBASE_SERVICE_ACCOUNT_JSON`;
-  - deletes dead tokens.
-  - Without the service account every send returns `{skipped:"push_not_configured"}`.
+  - sends Android (and converted iOS) tokens with **FCM HTTP v1**, using an OAuth token signed from
+    `FIREBASE_SERVICE_ACCOUNT_JSON`, through the Firebase project in the `FIREBASE_PROJECT_ID` var
+    (`wrangler.jsonc`: `senders-aviz`);
+  - deletes dead tokens (FCM `UNREGISTERED`, APNs 410 / `BadDeviceToken` / `Unregistered`).
+  - Without the service account and without `APNS_*`, every send returns `{skipped:"push_not_configured"}`.
+
+> **Warning: the APNs → FCM conversion uses a legacy endpoint.** `https://iid.googleapis.com/iid/v1:batchImport`
+> belongs to the old Instance ID API. Google has deprecated most of the IID API, and this endpoint is not part
+> of the FCM HTTP v1 surface. It may already be unavailable for new projects, or it may be switched off without
+> notice. If iOS registration fails with `502 apns_import_failed`, use the fallback.
+>
+> **Fallback: direct APNs** (implemented, `server/apns.js`). Set these three **Worker secrets**:
+> `APNS_KEY_ID` (key id of an APNs auth key, team 6JUBUYK73K), `APNS_TEAM_ID` (`6JUBUYK73K`) and `APNS_KEY_P8`
+> (the `.p8` contents, either PEM text or base64 of the file like `ASC_KEY_CONTENT`). Then:
+> - `/api/push/register` stores the raw APNs token and makes no IID call. The Firebase service account is not needed for iOS.
+> - Sends to iOS rows go to `api.push.apple.com` (`api.sandbox.push.apple.com` with `APNS_SANDBOX=true`).
+>   They carry `apns-topic` = the row's `app_id`, and an ES256 provider JWT signed with WebCrypto and reused for 40 minutes.
+> - Android keeps using FCM.
+> - Tokens registered earlier through IID stay FCM tokens and keep going through FCM. After the switch,
+>   devices re-register on next launch.
+>
+> Not verified yet: APNs only accepts HTTP/2. Test it with a real device (TestFlight build + `POST
+> /api/push/send`) before relying on it, because a Worker subrequest may not negotiate HTTP/2 with Apple. If
+> Apple rejects the connection, the options are a small HTTP/2-capable relay or adding the Firebase iOS SDK
+> once a Capacitor 9-compatible plugin exists.
 - Why not `@capacitor-firebase/messaging`: its 8.x line pins capacitor-swift-pm 8 and cannot be resolved with
   Capacitor 9 SPM. The iOS app therefore needs no Firebase SDK and no `GoogleService-Info.plist`. CI still accepts that
   secret: it controls whether the iOS build turns push on, and it is placed beside the app for a later
@@ -165,10 +199,15 @@ Design:
   `{user_id|user_ids,title,body,url}`.
 - Notification URLs must be in-app relative paths (`safeUrl`, `safeTarget`).
 - Worker var `APNS_SANDBOX=true` only when testing Xcode debug builds; TestFlight and the App Store use production APNs.
-- One Firebase project per environment, each with:
-  - Android app `co.aviz.senders[.dev]`;
-  - iOS app with the APNs auth key (.p8, team 6JUBUYK73K) uploaded under Cloud Messaging;
+- Firebase project **`senders-aviz`** (project number / sender id `249607581768`) for both environments, with:
+  - Android apps `co.aviz.senders` and `co.aviz.senders.dev`;
+  - iOS apps for both bundle ids, with the APNs auth key (.p8, team 6JUBUYK73K) uploaded under Cloud Messaging
+    (only needed for the IID/FCM path);
   - a service account with the *Firebase Cloud Messaging API Admin* role (its JSON goes into the Worker secret).
+- CI writes `android/app/google-services.json` from `GOOGLE_SERVICES_JSON_PROD|_DEV` and
+  `ios/App/App/GoogleService-Info.plist` from `GOOGLE_SERVICE_INFO_PLIST_PROD|_DEV` (base64; both files
+  are gitignored). It prints only match / NO MATCH for project `senders-aviz` / `249607581768` and the app's
+  package or bundle id, and warns on a mismatch.
 
 ## Legal and support pages
 
@@ -227,7 +266,7 @@ registration, Maps link resolve) go to a domain that does not serve the Worker y
   `worker.js`, `server/`, `supabase/`, `wrangler.jsonc`, the deploy workflows and the other platform.
 - **Concurrency**: per platform and branch; a newer push cancels the running one.
 - **`config` job** checks which secrets exist (names only) and emits warnings:
-  - no Supabase values → no build;
+  - no Supabase values → no build (prod: `VITE_SUPABASE_ANON_KEY`; dev: the `_DEV` pair, never prod);
   - no signing secrets → Android debug APK artifact only;
   - no Play service account → no upload;
   - no App Store Connect key → no macOS job;
@@ -246,31 +285,55 @@ registration, Maps link resolve) go to a domain that does not serve the Worker y
   5. App Store Connect records for both bundle ids must exist first.
 - **Xcode pin**: from April 2027 App Store uploads need the iOS 27 SDK. Bump `runs-on` and the Xcode path then.
 
+## Cloudflare token check
+
+`.github/workflows/cloudflare-token-check.yml` (manual dispatch, and PRs to `dev` that touch the file) only
+makes GET calls with `CLOUDFLARE_API_TOKEN` and prints PASS/FAIL with the HTTP status for each check:
+
+- token verify;
+- token details (informational; most tokens lack *API Tokens Read*);
+- zone `aviz.co.il` visible, and whether its account equals `CLOUDFLARE_ACCOUNT_ID` (match / no-match only);
+- DNS records read;
+- Workers Routes read;
+- Workers scripts read for the account.
+
+It never prints the token, ids or response bodies, and it never fails the run: the results are in the job
+summary. Edit permissions cannot be proven with read-only calls, so the check only covers reads.
+
 ## Secrets and values still missing
 
 None of these values are in the repo. "Where" = GitHub repo secrets unless noted.
 
-| Name | What it is | Source | Where configured | Reuse from Freestyle or new |
+**Already set in `IlayZloof/Senders`:**
+
+- Android signing and upload: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS` (`upload`), `ANDROID_KEY_PASSWORD`,
+  `ANDROID_STORE_PASSWORD`, `PLAY_SERVICE_ACCOUNT_JSON`.
+- App Store Connect: `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENT` (base64 `.p8`, decoded like fs-admin).
+- Cloudflare: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`.
+- Web and prod apps: `VITE_ADMIN_EMAIL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (prod Supabase).
+
+Apple bundle ids `co.aviz.senders` / `co.aviz.senders.dev` already exist with Sign in with Apple and Push.
+`App.entitlements` has `aps-environment` and `com.apple.developer.applesignin`.
+
+| Name | What it is | Source | Where configured | Status |
 |---|---|---|---|---|
-| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Current (prod) Supabase URL + anon key | Supabase dashboard → API | GitHub secrets (already exist; web deploys use them) | Existing Senders secrets |
-| `VITE_SUPABASE_URL_DEV`, `VITE_SUPABASE_ANON_KEY_DEV` | Dev Supabase project | New Supabase project (not created yet) | GitHub secrets; later also `config/dev.env` (public) | New. Until set, dev apps use the prod project |
-| `VITE_SUPABASE_URL_PROD`, `VITE_SUPABASE_ANON_KEY_PROD` | Optional explicit prod values | Supabase dashboard | GitHub secrets | Optional, falls back to the unsuffixed names |
-| `VITE_GOOGLE_WEB_CLIENT_ID_DEV/_PROD` | Google OAuth Web client id (public) | Google Cloud console (the client used by Supabase's Google provider) | GitHub secrets, or commit into `config/<env>.env` | Senders' existing GCP client; new for dev if the dev project uses another |
-| `VITE_GOOGLE_IOS_CLIENT_ID_DEV/_PROD` | Google OAuth iOS client id (public) | Google Cloud console → new iOS client per bundle id | GitHub secrets, or `config/<env>.env` | New |
-| (Google Cloud) Android OAuth clients | Package + SHA-1 (upload key and Play app signing) | Google Cloud console | GCP only | New |
-| `GOOGLE_SERVICES_JSON_DEV/_PROD` | base64 `google-services.json` | Firebase console → Android app `co.aviz.senders[.dev]` | GitHub secrets | New Firebase project(s) |
-| `GOOGLE_SERVICE_INFO_PLIST_DEV/_PROD` | base64 `GoogleService-Info.plist` (turns iOS push on) | Firebase console → iOS app | GitHub secrets | New |
-| APNs auth key (.p8) | Push delivery to iOS | developer.apple.com → Keys (team 6JUBUYK73K) | Uploaded in Firebase → Cloud Messaging only | Reuse the team's existing APNs key or create one |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | Service account JSON (FCM API Admin) | Firebase/GCP IAM | **Worker secret** (`senders-ops` prod, `senders-dev` dev) | New |
-| `PUSH_WEBHOOK_SECRET` | Random string for the Supabase webhooks | Generate (`openssl rand -hex 32`) | **Worker secret** + header in each Supabase webhook | New |
-| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Worker access to Supabase (account deletion, push) | Supabase dashboard → API | **Worker secrets** (both Workers) | New for the Worker |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Prod Supabase URL + anon key | Supabase dashboard → API | GitHub secrets | **Already set** (prod values) |
+| `VITE_SUPABASE_URL_DEV`, `VITE_SUPABASE_ANON_KEY_DEV` | Dev Supabase project | New Supabase project (not created yet) | GitHub secrets; also the URL in `config/dev.env` | **Missing**: dev native builds are skipped until set |
+| `VITE_GOOGLE_WEB_CLIENT_ID_DEV/_PROD` | Google OAuth Web client id (public) | Google Cloud console (the client used by Supabase's Google provider) | GitHub secrets, or commit into `config/<env>.env` | Missing (optional: Google button hidden) |
+| `VITE_GOOGLE_IOS_CLIENT_ID_DEV/_PROD` | Google OAuth iOS client id (public) | Google Cloud console → new iOS client per bundle id | GitHub secrets, or `config/<env>.env` | Missing (optional) |
+| (Google Cloud) Android OAuth clients | Package + SHA-1 (upload key and Play app signing) | Google Cloud console | GCP only | Missing |
+| `GOOGLE_SERVICES_JSON_DEV/_PROD` | base64 `google-services.json` | Firebase `senders-aviz` → Android app `co.aviz.senders[.dev]` | GitHub secrets | Missing (optional: push off) |
+| `GOOGLE_SERVICE_INFO_PLIST_DEV/_PROD` | base64 `GoogleService-Info.plist` (turns iOS push on) | Firebase `senders-aviz` → iOS app | GitHub secrets | Missing (optional: push off) |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Service account JSON (FCM API Admin) on `senders-aviz` | Firebase/GCP IAM | **Worker secret** (`senders-ops` prod, `senders-dev` dev) | Missing |
+| `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` | APNs auth key for direct iOS sending (fallback when IID is unavailable) | developer.apple.com → Keys (team 6JUBUYK73K) | **Worker secrets** | Missing (optional; recommended) |
+| `PUSH_WEBHOOK_SECRET` | Random string for the Supabase webhooks | Generate (`openssl rand -hex 32`) | **Worker secret** + header in each Supabase webhook | Missing |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Worker access to Supabase (account deletion, push) | Supabase dashboard → API | **Worker secrets** (both Workers) | Missing |
 | `APNS_SANDBOX` (optional var) | `true` for Xcode debug builds | — | Worker var | — |
 | `ALLOWED_ORIGINS` (optional var) | Extra CORS origins | — | Worker var | — |
-| `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENT` | App Store Connect API key (App Manager), `.p8` base64 | App Store Connect → Users and Access → Integrations | GitHub secrets | **Reuse** Freestyle's (same team 6JUBUYK73K) |
-| `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_ALIAS` | Upload keystore | `keytool -genkeypair` (keep a backup) | GitHub secrets | New recommended (a key per app) |
-| `PLAY_SERVICE_ACCOUNT_JSON` | Play Developer API service account | Play Console → API access | GitHub secrets | Reuse Freestyle's if the app is in the same Play developer account (grant access to the new apps) |
-| `APP_ORIGIN_PROD`, `APP_ORIGIN_DEV` | **Repo variables** (not secrets): API origin for the apps until the domain is live | — | GitHub → Variables | New |
-| `VITE_SUPPORT_EMAIL` | Support email | Ilay | `config/*.env` (replace `__SUPPORT_EMAIL__`) | — |
+| `FIREBASE_PROJECT_ID` (var) | `senders-aviz` | — | `wrangler.jsonc` vars (committed) | Set |
+| `APP_ORIGIN_PROD`, `APP_ORIGIN_DEV` | **Repo variables** (not secrets): API origin for the apps until the domain is live | — | GitHub → Variables | Missing |
+| `VITE_SUPPORT_EMAIL` | Support email | Ilay | `config/*.env` (replace `__SUPPORT_EMAIL__`) | Missing |
+| `ANDROID_*`, `PLAY_SERVICE_ACCOUNT_JSON`, `ASC_*` | Signing / store upload | — | GitHub secrets | **Already set** |
 
 ## Console and human steps (in order)
 
@@ -278,7 +341,7 @@ None of these values are in the repo. "Where" = GitHub repo secrets unless noted
    `supabase/tests/02{4,5,6}_*/run_tests.sh` against a local Postgres first.
 2. Set the Worker secrets in the table above. Then create the three Database Webhooks.
 3. Apple:
-   - App IDs with Sign in with Apple and Push.
+   - App IDs with Sign in with Apple and Push: done.
    - App Store Connect records "Senders" (`co.aviz.senders`) and "Senders Dev" (`co.aviz.senders.dev`), each with an Internal TestFlight group.
    - App Privacy answers matching the privacy page.
 4. Google Play:
