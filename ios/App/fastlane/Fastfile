@@ -97,6 +97,7 @@ platform :ios do
         app_identifier: APP_ID,
         team_id: TEAM_ID,
         readonly: true,
+        provisioning_name: ENV["IOS_PROFILE_NAME"].to_s.empty? ? "#{APP_ID} AppStore" : ENV["IOS_PROFILE_NAME"],
         adhoc: false,
         development: false,
         skip_install: false,

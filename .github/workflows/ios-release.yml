@@ -3,7 +3,8 @@
 #   dev  -> co.aviz.senders.dev "Senders Dev" (config/dev.env,  Firebase senders-aviz-dev)
 # When it runs (same triggers as Freestyle's ios-release.yml):
 #   - every push to main -> prod;
-#   - a push to any other branch only if the head commit message contains [ios] -> dev;
+#   - a push to any other branch only if the head commit message contains [ios] -> dev, or [ios-prod] -> prod
+#     (prod from a branch is for the first TestFlight builds, before this file is on main);
 #   - by hand: gh workflow run ios-release.yml --ref <branch> -f env=prod|dev (default prod; builds that ref).
 #     workflow_dispatch works only once this file is on the default branch (main).
 # Other pushes start the workflow but skip every job (job-level `if`), which costs no runner minutes.
@@ -39,13 +40,13 @@ permissions:
 # A newer build of the same environment cancels the running one. Runs that build nothing (a push without [ios]
 # outside main) get their own group (run_id), so they never cancel a running build.
 concurrency:
-  group: ios-${{ github.event_name == 'workflow_dispatch' && inputs.env || (github.ref_name == 'main' && 'prod' || 'dev') }}-${{ (github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || contains(github.event.head_commit.message, '[ios]')) && 'build' || github.run_id }}
+  group: ios-${{ github.event_name == 'workflow_dispatch' && inputs.env || ((github.ref_name == 'main' || contains(github.event.head_commit.message, '[ios-prod]')) && 'prod' || 'dev') }}-${{ (github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || (contains(github.event.head_commit.message, '[ios]') || contains(github.event.head_commit.message, '[ios-prod]'))) && 'build' || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   config:
     # Manual run, every push to main, or a push whose head commit message contains [ios].
-    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || contains(github.event.head_commit.message, '[ios]')
+    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || (contains(github.event.head_commit.message, '[ios]') || contains(github.event.head_commit.message, '[ios-prod]'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -53,7 +54,7 @@ jobs:
       can_build: ${{ steps.check.outputs.can_build }}
       can_upload: ${{ steps.check.outputs.can_upload }}
     env:
-      ENV_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.env || (github.ref_name == 'main' && 'prod' || 'dev') }}
+      ENV_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.env || ((github.ref_name == 'main' || contains(github.event.head_commit.message, '[ios-prod]')) && 'prod' || 'dev') }}
       HAS_PLIST_PROD: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_PROD != '' }}
       HAS_PLIST_DEV: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_DEV != '' }}
       HAS_ASC_KEY_ID: ${{ secrets.ASC_KEY_ID != '' }}
