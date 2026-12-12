@@ -8,7 +8,8 @@ node_modules/
 dist/
 .DS_Store
 public/videos/
-supabase/.temp/
+migration/supabase/.temp/
+migration/out/
 
 # Capacitor: the app's web bundle is generated (scripts/prepare-native-web.mjs)
 native-web/
