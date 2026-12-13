@@ -1,0 +1,6 @@
+{
+  "_comment": "Input for .github/workflows/users-admin.yml on a push whose head commit message contains [users-admin]. action: list | approve | admin; project: dev | prod | both (list only); email: needed for approve/admin.",
+  "action": "list",
+  "project": "both",
+  "email": ""
+}
